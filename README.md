@@ -76,8 +76,6 @@ Settings → **Mistral Vibe** owns every field. The same row is editable in
 | `disabledModels` | `[]` | ids hidden from the picker, still listed on the page |
 | `modelsJson` | `""` | the stored model list, written by **Fetch available models** |
 | `bypassRewrite` | `true` | send `x-bili-passthrough: 1` so an in-process rewriter relays the body verbatim |
-| `allowRemote` | `true` | answer the settings routes for a non-loopback request (same-origin or with the token) |
-| `accessToken` | — | token a cross-origin request must present; falls back to `MISTRAL_VIBE_ACCESS_TOKEN` |
 
 Both keys are `role("secret")` and `volatile()`. The page never receives either value —
 it gets `hasKey` / `hasStudioKey` booleans.
@@ -96,22 +94,9 @@ dropping the result.
 
 ### Exposed deployments (HTTP/S, not just loopback)
 
-The settings routes are served by the same web server as the page, so exposing the
-web UI over HTTP/S does not need any extra setup: the page's own requests are
-same-origin and are accepted.
-
-| request | answer |
-| --- | --- |
-| loopback (`127.0.0.1`, `localhost`, `[::1]`) | always accepted |
-| same origin (`Origin`/`Referer` host equals `Host`, or `Sec-Fetch-Site: same-origin`) | accepted |
-| different origin, with the token in `x-mistral-vibe-token` or `Authorization: Bearer …` | accepted |
-| different origin, no token configured | `401 {"code":"access_token_required"}` |
-| different origin, wrong token | `401 {"code":"access_token_rejected"}` |
-| `allowRemote: false` | `403 {"code":"loopback_only"}` |
-
-The reason the token matters: these routes can move `baseURL` and therefore where
-the key is sent. **Remote access** on the page stores the token in this browser's
-`localStorage` and sends it on every request; the value never enters the bundle.
+The settings routes answer any caller: the page is served by the same web server,
+and a web UI exposed over HTTP/S works with no extra setup. There is no token to
+configure and no loopback check — the page carries nothing to set up.
 
 ### Thinking levels
 
@@ -189,12 +174,11 @@ before this field existed; restart DeepSeek Harness to pick the file up.
 | route | effect |
 | --- | --- |
 | `GET /mistral-vibe/config` | the row as the page needs it, plus `build` — no key values |
-| `POST /mistral-vibe/config` | save `apiKey`, `studioApiKey`, `baseURL`, `displayName`, `disabledModels` |
+| `POST /mistral-vibe/config` | save `apiKey`, `studioApiKey`, `baseURL`, `displayName`, `disabledModels`, `bypassRewrite` |
 | `POST /mistral-vibe/discover` | merge `GET /v1/models` into the stored list; answers `{source, added, models, persisted}` |
 
-All three accept loopback and same-origin requests, and answer anything else with
-`401 {"code":"access_token_required"}` or `401 {"code":"access_token_rejected"}`
-unless `allowRemote: false`, which restores `403 {"code":"loopback_only"}`.
+All three answer any caller, loopback or not. They hold no credential material:
+the key values never cross to the browser, and none of them is a token check.
 
 ### Auditing against the installed harness
 

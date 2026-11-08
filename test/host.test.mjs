@@ -20,8 +20,6 @@ import {
   sanitizeMessages,
   stripWireFields,
   settingsServiceOf,
-  authorizeRequest,
-  sameToken,
 } from "../lib/index.js";
 
 function sse(events) {
@@ -645,71 +643,6 @@ await test("a rejected discovery read reports AUTH instead of crashing", async (
   assert.equal(failure.failure.status, 401);
 });
 
-await test("the settings routes answer an exposed deployment without opening themselves", async () => {
-  // A web UI reached over HTTP/S is served by the same host, so its browser
-  // requests are same-origin and need nothing extra. Anything else must present
-  // the configured token, because the POST surface can move `baseURL`.
-  const request = (headers) => ({ headers });
-  const exposed = { allowRemote: true };
-
-  assert.deepEqual(await authorizeRequest(request({ host: "127.0.0.1:55051" }), exposed, undefined), { ok: true });
-  assert.deepEqual(await authorizeRequest(request({ host: "[::1]:8080" }), exposed, undefined), { ok: true });
-
-  // Same-origin from a public host: allowed, token or not.
-  assert.deepEqual(
-    await authorizeRequest(
-      request({ host: "vibe.example.com", origin: "https://vibe.example.com", "sec-fetch-site": "same-origin" }),
-      exposed,
-      undefined,
-    ),
-    { ok: true },
-  );
-
-  // Cross-origin with no configured token: refused, and the reason is machine-readable.
-  const missing = await authorizeRequest(request({ host: "vibe.example.com", origin: "https://evil.test" }), exposed, undefined);
-  assert.equal(missing.ok, false);
-  assert.equal(missing.status, 401);
-  assert.equal(missing.body.code, "access_token_required");
-
-  // Either header shape satisfies the gate; a wrong value does not.
-  const configured = "s3cret-token-value";
-  assert.deepEqual(
-    await authorizeRequest(request({ host: "vibe.example.com", "x-mistral-vibe-token": configured }), exposed, configured),
-    { ok: true },
-  );
-  assert.deepEqual(
-    await authorizeRequest(request({ host: "vibe.example.com", authorization: `Bearer ${configured}` }), exposed, configured),
-    { ok: true },
-  );
-  const rejected = await authorizeRequest(request({ host: "vibe.example.com", authorization: "Bearer nope" }), exposed, configured);
-  assert.equal(rejected.status, 401);
-  assert.equal(rejected.body.code, "access_token_rejected");
-  assert.equal(rejected.body.error, "access token does not match");
-
-  // A same-origin GET may carry only \`Referer\` (or nothing but \`sec-fetch-site\`),
-  // so the page the same server served is not asked for a token.
-  assert.deepEqual(
-    await authorizeRequest(request({ host: "vibe.example.com", referer: "https://vibe.example.com/settings" }), exposed, undefined),
-    { ok: true },
-  );
-  assert.deepEqual(
-    await authorizeRequest(request({ host: "vibe.example.com", "sec-fetch-site": "same-origin" }), exposed, undefined),
-    { ok: true },
-  );
-
-  // Turning remote access off restores the old behaviour, and loopback still works.
-  const off = await authorizeRequest(request({ host: "vibe.example.com", authorization: `Bearer ${configured}` }), { allowRemote: false }, configured);
-  assert.equal(off.status, 403);
-  assert.equal(off.body.code, "loopback_only");
-  assert.deepEqual(await authorizeRequest(request({ host: "localhost:3000" }), { allowRemote: false }, undefined), { ok: true });
-
-  // The comparison is constant-time and length-safe.
-  assert.equal(sameToken(configured, configured), true);
-  assert.equal(sameToken(configured, `${configured}x`), false);
-  assert.equal(sameToken("", ""), false);
-  assert.equal(sameToken(undefined, configured), false);
-});
-
 await test("every settings field is declared volatile so the Settings page lists the route", async () => {
   // dsh-settings describe() drops an entry outright when volatileForm(schema)
   // returns undefined (no field carries meta.volatile). Without a settings
@@ -767,8 +700,6 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
   const form = volatileForm(Config);
   assert.ok(form !== undefined, "volatileForm must not return undefined");
   assert.deepEqual(Object.keys(form).sort(), [
-    "accessToken",
-    "allowRemote",
     "apiKey",
     "apiKeyEnv",
     "baseURL",
