@@ -18,6 +18,7 @@ import {
   modelsDevFacts,
   limitSnapshot,
   sanitizeMessages,
+  trimToByteBudget,
   stripWireFields,
   settingsServiceOf,
 } from "../lib/index.js";
@@ -657,6 +658,7 @@ await test("every settings field is declared volatile so the Settings page lists
     "disabledModels",
     "discoveredModels",
     "studioApiKey",
+    "maxRequestBytes",
     "modelsJson",
   ]) {
     assert.ok(fields[key] !== undefined, `missing settings field ${key}`);
@@ -708,6 +710,7 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
     "discoveredInfo",
     "discoveredModels",
     "displayName",
+    "maxRequestBytes",
     "modelsJson",
     "studioApiKey",
   ]);
@@ -1068,6 +1071,45 @@ await test("rate-limit headers are captured and an exhausted budget refuses earl
     if (chunk.type === "finish") seen += 1;
   }
   assert.equal(seen, 1, "a healthy budget still streams");
+});
+
+await test("a body too large for the gateway is trimmed from the oldest turn", async () => {
+  // Measured against Mistral: a 3.1 MB body answered 200 in 17.8 s, a 5.3 MB
+  // body answered 503 {"code":"3800"} after 38 s. /v1/models publishes no byte
+  // limit, so the route keeps its own and drops history to honour it.
+  const filler = "lorem ipsum dolor sit amet ".repeat(20);
+  const messages = [{ role: "system", content: "be brief" }];
+  for (let index = 0; index < 400; index += 1) {
+    messages.push({ role: "user", content: `turn ${index} ${filler}` });
+    messages.push({
+      role: "assistant",
+      content: "working",
+      tool_calls: [{ id: `call_${index}`, type: "function", function: { name: "read", arguments: '{"path":"a"}' } }],
+    });
+    messages.push({ role: "tool", tool_call_id: `call_${index}`, name: "read", content: filler });
+  }
+  const last = { role: "user", content: "the newest instruction" };
+  messages.push(last);
+
+  const budget = 200000;
+  assert.ok(Buffer.byteLength(JSON.stringify(messages)) > budget, "the fixture has to exceed the budget");
+  const { messages: kept, dropped } = trimToByteBudget(messages, budget);
+
+  assert.ok(dropped > 0, "something had to be dropped");
+  assert.ok(Buffer.byteLength(JSON.stringify(kept)) <= budget, "the result fits the budget");
+  assert.deepEqual(kept[0], { role: "system", content: "be brief" }, "the system prompt survives");
+  assert.deepEqual(kept[kept.length - 1], last, "the newest instruction survives");
+
+  // Every retained tool result still has its call: an orphan is invalid.
+  const advertised = new Set();
+  for (const message of kept) {
+    if (message.role === "assistant") for (const call of message.tool_calls ?? []) advertised.add(call.id);
+    if (message.role === "tool") assert.ok(advertised.has(message.tool_call_id), `orphaned result ${message.tool_call_id}`);
+  }
+  // A body already inside the budget is returned untouched.
+  const small = [{ role: "user", content: "hi" }];
+  assert.equal(trimToByteBudget(small, budget).dropped, 0);
+  assert.equal(trimToByteBudget(small, budget).messages, small);
 });
 
 await test("the wire sanitiser drops every field Mistral does not declare", async () => {
