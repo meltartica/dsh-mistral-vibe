@@ -27,7 +27,11 @@ if (!STAMP.test(source)) {
 
 const normalized = source.replace(/\r\n/g, "\n");
 const bare = normalized.replace(STAMP, 'const BUILD = "";');
-const digest = createHash("sha256").update(bare).digest("hex").slice(0, 8);
+// The client half is loaded by the renderer under its own hash, so a change there
+// leaves `lib/index.js` byte-identical and the stamp would claim nothing had moved.
+// Both halves go into the digest: one build id names the whole plugin.
+const client = readFileSync(join(root, "lib", "client.js"), "utf8").replace(/\r\n/g, "\n");
+const digest = createHash("sha256").update(bare).update("\u0000").update(client).digest("hex").slice(0, 8);
 const next = source.replace(STAMP, `const BUILD = "${version}+${digest}";`);
 
 if (next === source) {
