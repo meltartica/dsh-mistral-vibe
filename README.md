@@ -39,11 +39,12 @@ dependencies. The two schema helpers it needs are vendored under `vendor/`.
 - **Secrets stay out of the row file.** A saved key goes to the credential store; the
   YAML keeps only the reference.
 - **A live allowance meter.** `GET /v1/billing/budget` answers both of Mistral's
-  buckets, so a pill left of the composer shows the one that will stop a turn first,
-  with both buckets and the reset date under the cursor. It reads this plugin's own
-  route, not the session, so it does not depend on which model is selected. The route
-  still captures rate-limit headers and refuses a call locally when a header already
-  reported `remaining: 0`.
+  buckets, so a pill left of the composer shows the one this route debits — API after
+  a pasted key, Vibe while a `credentialCommand` mints a session credential — with both
+  buckets and the reset date under the cursor. It reads this plugin's own route, not
+  the session, so it does not depend on which model is selected. The route still
+  captures rate-limit headers per credential and refuses a call locally when a header
+  already reported `remaining: 0`, so one key running dry never strands the other.
 
 ## Install
 
@@ -264,6 +265,12 @@ It exits 0 with `SKIP` when no harness is installed, so it is safe in CI.
   pill stays hidden rather than inventing a number. `/v1/billing/subscription` still
   answers a plan name and nothing else, and `/v1/billing/usage` is still
   `404 no Route matched`.
+- **The pill picks its bucket from the credential, not from the session.** Composer
+  occupants are handed no props, so the route cannot see which provider the model picker
+  is on. Both of this plugin's routes spend the same allowance, and the Host half reports
+  which one that is (`spends`), so the pill follows the setting rather than the selection.
+  A `credentialCommand` that prints a plain API key instead of a Vibe session credential
+  still lands on the API allowance, and the pill will name the Vibe one.
 - **A discovered model's ladder depends on models.dev.** An id models.dev does not know
   keeps "levels unknown": no level control, and no `reasoning_effort` on the wire.
 - **Replay is sanitised.** Every request is rebuilt from the fields Mistral declares:

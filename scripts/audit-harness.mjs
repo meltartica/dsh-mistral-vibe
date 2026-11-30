@@ -92,6 +92,32 @@ await check("prepareCall's model info passes the same validation", async () => {
   return `${catalogue.length} models`;
 });
 
+await check("the second provider route passes the same validation", async () => {
+  // One adapter answers two provider ids, and the registry validates each reply
+  // against the id it asked for. A change that hard-coded the first id would break
+  // every Studio session while the first route kept passing.
+  const STUDIO = "mistral-vibe-studio";
+  const bare = await adapter.listModels(STUDIO);
+  if (bare.length !== 0) throw new Error(`a route without its own key advertised ${bare.length} models`);
+  const keyed = new MistralVibeAdapter(() => ({
+    apiKey: "audit-key-not-used",
+    studioApiKey: "audit-studio-key-not-used",
+    baseURL: "http://127.0.0.1:1/v1",
+    disabledModels: [],
+  }));
+  const rows = await keyed.listModels(STUDIO);
+  if (rows.length === 0) throw new Error("a keyed Studio route advertised nothing");
+  const registration = { provider: { id: STUDIO }, adapter: keyed };
+  for (const row of rows) {
+    if (row.provider !== STUDIO) throw new Error(`row ${row.id} claims provider ${row.provider}`);
+    const resolved = await keyed.resolveModel(STUDIO, row.id);
+    registry.normalizeModelInfo(registration, row.id, resolved);
+    const prepared = await keyed.prepareCall(STUDIO, row.id);
+    registry.normalizeModelInfo(registration, row.id, prepared.model);
+  }
+  return `${rows.length} models on the second route`;
+});
+
 await check("a retired alias resolves without breaking the exact-id rule", async () => {
   const aliases = Object.keys(RETIRED_MODEL_IDS);
   if (aliases.length === 0) throw new Error("RETIRED_MODEL_IDS is empty");

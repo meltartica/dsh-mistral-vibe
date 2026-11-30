@@ -16,6 +16,8 @@ import {
   budgetOf,
   budgetSnapshot,
   captureLimits,
+  credentialBucket,
+  credentialInEnv,
   discoverModels,
   enrichFromModelsDev,
   isChatModelId,
@@ -27,6 +29,7 @@ import {
   trimToByteBudget,
   stripWireFields,
   settingsServiceOf,
+  writeCredential,
 } from "../lib/index.js";
 
 function sse(events) {
@@ -1050,7 +1053,9 @@ await test("rate-limit headers are captured and an exhausted budget refuses earl
     ["x-ratelimit-reset-tokens", "12"],
     ["retry-after", "7"],
   ]);
-  const reading = captureLimits(headers, "chat");
+  // Counters belong to a credential, so every reading is filed under one.
+  const bucket = credentialBucket("test-key");
+  const reading = captureLimits(headers, "chat", bucket);
   assert.equal(reading.rpm.limit, 100);
   assert.equal(reading.rpm.remaining, 0);
   assert.equal(reading.tpm.remaining, 1234);
@@ -1058,7 +1063,7 @@ await test("rate-limit headers are captured and an exhausted budget refuses earl
   assert.equal(reading.source, "chat");
   assert.equal(typeof reading.at, "string", "the reading carries a timestamp");
 
-  const snapshot = limitSnapshot();
+  const snapshot = limitSnapshot(bucket);
   assert.equal(snapshot.rpm.remaining, 0);
   assert.equal(snapshot.tpm.limit, 500000);
 
@@ -1080,8 +1085,21 @@ await test("rate-limit headers are captured and an exhausted budget refuses earl
     },
   );
 
+  // A second key is a second set of counters: exhausting one must not strand the
+  // other. This is the bug a single shared reading had -- an exhausted Studio
+  // budget refused Vibe turns until the window reset.
+  assert.equal(credentialBucket("other-key").includes("other-key"), false, "the bucket never holds the key");
+  assert.equal(limitSnapshot(credentialBucket("other-key")).rpm.remaining, undefined, "a fresh key has no reading");
+  const twin = new MistralVibeAdapter(() => ({ apiKey: "other-key", baseURL }));
+  const twinPrepared = await twin.prepareCall("mistral-vibe", "mistral-large-4");
+  let twinFinishes = 0;
+  for await (const chunk of twinPrepared.stream({ ...conversation, messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })) {
+    if (chunk.type === "finish") twinFinishes += 1;
+  }
+  assert.equal(twinFinishes, 1, "an exhausted reading for one key does not refuse another");
+
   // A refilled budget must not block anything.
-  captureLimits(new Map([["ratelimit-limit", "100"], ["ratelimit-remaining", "99"], ["ratelimit-reset", "30"]]), "models");
+  captureLimits(new Map([["ratelimit-limit", "100"], ["ratelimit-remaining", "99"], ["ratelimit-reset", "30"]]), "models", bucket);
   const plain = new MistralVibeAdapter(() => ({ apiKey: "test-key", baseURL: `${baseURL}/plain` }));
   const prepared = await plain.prepareCall("mistral-vibe", "mistral-large-4");
   let seen = 0;
@@ -1814,6 +1832,42 @@ await test("the allowance a call debits follows the credential source", async ()
   assert.equal(allowanceOf({ apiKey: "sk-vibe", credentialCommand: "op read x" }), "vibe", "the command wins");
 });
 
+await test("a key never lands in the profile when the credential store refuses it", async () => {
+  // The settings row is a plain-text file. Falling back to it after a failed
+  // credential write is how a typed key ends up in cordis.patch.yml, so a store
+  // that exists must either take the value or fail the request.
+  const calls = [];
+  const store = {
+    set: async (ref, value) => calls.push([ref, value]),
+    unset: async (ref) => calls.push([ref, ""]),
+  };
+  assert.equal(await writeCredential(store, "MISTRAL_API_KEY", "sk-abcdef"), true, "a written key reports success");
+  assert.deepEqual(calls, [["MISTRAL_API_KEY", "sk-abcdef"]]);
+  assert.equal(await writeCredential(store, "MISTRAL_API_KEY", ""), true, "clearing uses unset");
+  assert.deepEqual(calls[1], ["MISTRAL_API_KEY", ""]);
+  assert.equal(await writeCredential(undefined, "MISTRAL_API_KEY", "sk-abcdef"), false, "no store means the row keeps it");
+  assert.equal(
+    await writeCredential({ describe: async () => undefined }, "MISTRAL_API_KEY", "sk-abcdef"),
+    false,
+    "a store that cannot write is the same as no store",
+  );
+  await assert.rejects(
+    () => writeCredential({ set: async () => { throw new Error("store offline"); } }, "MISTRAL_API_KEY", "sk-abcdef"),
+    (error) => {
+      assert.equal(error.code, "CREDENTIAL_STORE");
+      assert.match(error.message, /nothing was saved/);
+      return true;
+    },
+    "a refusing store must fail loudly, not silently downgrade to plain text",
+  );
+
+  // Presence checks have to answer the same question the adapter asks, which
+  // includes the environment.
+  assert.equal(credentialInEnv("PATH"), true, "a set variable is present");
+  assert.equal(credentialInEnv("DSH_TEST_ABSENT_KEY"), false, "an unset variable is not");
+  assert.equal(credentialInEnv(""), false, "an empty reference is not");
+});
+
 await test("the Studio route is gated on its own key and spends it", async () => {
   // Two provider ids, one adapter: the Studio route must never fall back to the
   // Vibe key, or a request would spend the other allowance.
@@ -1826,7 +1880,7 @@ await test("the Studio route is gated on its own key and spends it", async () =>
     "the Studio route never borrows the Vibe key",
   );
 
-  const both = new MistralVibeAdapter(() => ({ apiKey: "sk-vibe", studioApiKey: "sk-studio" }));
+  const both = new MistralVibeAdapter(() => ({ apiKey: "sk-vibe", studioApiKey: "sk-studio", baseURL }));
   assert.ok((await both.listModels("mistral-vibe-studio")).length > 0, "a Studio key advertises the route");
   assert.equal(await both.keyFor("mistral-vibe"), "sk-vibe", "the Vibe route keeps the Vibe key");
   assert.equal(await both.keyFor("mistral-vibe-studio"), "sk-studio", "the Studio route uses the Studio key");
@@ -1834,6 +1888,18 @@ await test("the Studio route is gated on its own key and spends it", async () =>
   assert.equal(both.providerInfo("mistral-vibe-studio").name, "Mistral Vibe (Studio)");
   const resolved = await both.resolveModel("mistral-vibe-studio", "mistral-large-4");
   assert.equal(resolved.name, "Mistral Large 4", "the Studio route resolves the same catalogue");
+
+  // The registry refuses model metadata whose provider is not the one it asked
+  // for, so both halves of every reply have to carry the provider they answer on.
+  assert.equal(resolved.provider, "mistral-vibe-studio", "resolveModel echoes the provider");
+  assert.equal(resolved.id, "mistral-large-4", "…and the exact model id");
+  const studioPrepared = await both.prepareCall("mistral-vibe-studio", "mistral-large-4");
+  assert.equal(studioPrepared.model.provider, "mistral-vibe-studio", "prepareCall echoes the provider too");
+  for await (const _chunk of studioPrepared.stream(conversation)) {
+    // drain
+  }
+  const wire = captured.requests[captured.requests.length - 1];
+  assert.equal(wire.headers.authorization, "Bearer sk-studio", "the Studio route authenticates with its own key");
 });
 
 server.close();
