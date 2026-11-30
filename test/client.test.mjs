@@ -366,13 +366,53 @@ assert.match(
   "a minted credential puts the Vibe allowance first",
 );
 
-// Hover measures the pill and draws the tooltip; the other bucket and the reset
-// date only exist there.
-seedHooks({ 0: { budgets: BUDGETS, spends: "api" }, 1: { left: 100, top: 500 } });
-const tooltip = flatten(elements(exported.QuotaPill({}))).join(" ");
-assert.match(tooltip, /Vibe Code/, "the tooltip names both buckets");
-assert.match(tooltip, /\$11\.69 \/ \$150\.00/, "…and carries the one the pill left out");
-assert.match(tooltip, /Resets 2026-12-01/, "the reset date is readable somewhere");
+// The panel is a DOM element on document.body, not a React child of the composer:
+// the docked composer clips and transforms its children, and this half is handed
+// React without react-dom, so there is no portal to reach for.
+const textOf = (node) => [node.textContent, ...(node.children ?? []).map(textOf)].join(" ");
+const fakeDocument = () => ({
+  createElement(tag) {
+    return {
+      tag,
+      style: {},
+      children: [],
+      textContent: "",
+      attrs: {},
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      setAttribute(name, value) {
+        this.attrs[name] = value;
+      },
+    };
+  },
+});
+const placedAt = { left: 600, top: 500, right: 700, bottom: 522 };
+const viewport = { innerWidth: 1280, innerHeight: 800 };
+const built = exported.buildAllowancePanel(
+  fakeDocument(),
+  BUDGETS,
+  exported.primaryBucket(BUDGETS, "api"),
+  placedAt,
+  viewport,
+  244,
+);
+assert.equal(built.panel.attrs.role, "tooltip", "the panel is announced as a tooltip");
+const panelText = textOf(built.panel);
+assert.match(panelText, /Vibe Code/, "the panel names both buckets");
+assert.match(panelText, /\$11\.69 \/ \$150\.00/, "…including the one the pill left out");
+assert.match(panelText, /API \/ Studio/, "the bucket the pill shows is labelled the same way");
+assert.match(panelText, /Resets 2026-12-01/, "the reset date is readable somewhere");
+assert.match(panelText, /USD/, "and the currency it is denominated in");
+// Position is decided at build time from the pill's rect alone, so the panel is right
+// on its first paint instead of flashing at (0, 0).
+assert.equal(built.panel.style.right, "580px", "the panel's right edge follows the pill");
+assert.equal(built.panel.style.bottom, "308px", "it opens above the pill by default");
+assert.equal(built.panel.style.maxHeight, "492px", "and is capped to the room it has");
+assert.equal(built.panel.style.top, "", "the opposite edge is cleared, so both never apply");
+assert.equal(exported.buildAllowancePanel(undefined, BUDGETS, BUDGETS.api, placedAt, viewport), undefined, "no document, no panel");
+assert.equal(exported.buildAllowancePanel(fakeDocument(), null, undefined, placedAt, viewport), undefined, "no reading, no panel");
 
 // One bucket alone still renders; nothing at all renders nothing.
 seedHooks({ 0: { budgets: { vibe: BUDGETS.vibe }, spends: "api" }, 1: null });
@@ -381,54 +421,43 @@ assert.match(
   /Vibe \$11\.69/,
   "the surviving bucket stands in for the one that is missing",
 );
-// Placement is arithmetic, so it can be checked without a browser. Every case here
-// is one the old `left: min(anchor.left, innerWidth - width - 8)` got wrong.
-const flat = { left: 0, top: 0, width: 244, height: 104 };
+// Placement is pure CSS arithmetic on the pill's rect, so it can be checked without a
+// browser. Every case here is one the old `left: min(anchor.left, innerWidth - width - 8)`
+// got wrong.
 const pillBox = { left: 600, top: 500, right: 700, bottom: 522 };
 assert.deepEqual(
-  exported.tooltipPlacement(pillBox, flat, { left: 0, top: 0 }, { innerWidth: 1280, innerHeight: 800 }),
-  { left: 456, top: 388 },
-  "the panel right-aligns to the pill and sits above it",
+  exported.tooltipPlacement(pillBox, { innerWidth: 1280, innerHeight: 800 }),
+  { right: 580, bottom: 308, maxHeight: 492 },
+  "the panel's right edge follows the pill and it sits above, height-independent",
 );
 
-// A sidebar narrows the column: the panel is pulled left, never past the margin.
+// A sidebar narrows the column: the right edge still follows the pill, and the panel
+// never leaves the viewport on the right.
 assert.equal(
-  exported.tooltipPlacement(pillBox, flat, { left: 0, top: 0 }, { innerWidth: 500, innerHeight: 800 }).left,
-  248,
-  "a narrow column clamps the panel inside the viewport",
+  exported.tooltipPlacement(pillBox, { innerWidth: 500, innerHeight: 800 }).right,
+  8,
+  "a narrow column keeps the panel inside the right margin instead of detaching it",
 );
 
-// No room above: it flips below instead of hanging over the top edge.
+// No room above: it anchors below the pill instead of hanging over the top edge.
 assert.deepEqual(
-  exported.tooltipPlacement(
-    { ...pillBox, top: 40, bottom: 62 },
-    flat,
-    { left: 0, top: 0 },
-    { innerWidth: 1280, innerHeight: 800 },
-  ),
-  { left: 456, top: 70 },
+  exported.tooltipPlacement({ ...pillBox, top: 40, bottom: 62 }, { innerWidth: 1280, innerHeight: 800 }),
+  { right: 580, top: 70, maxHeight: 730 },
   "a pill near the top edge puts the panel below itself",
 );
 
-// A transformed ancestor displaces a fixed element: the displacement is added back.
+// The bottom of the composer: there is no room below, so it goes back above.
 assert.deepEqual(
-  exported.tooltipPlacement(pillBox, { ...flat, left: 120, top: 30 }, { left: 0, top: 0 }, { innerWidth: 1280, innerHeight: 800 }),
-  { left: 576, top: 418 },
-  "the ancestor offset is carried into the final position",
-);
-// Once it has been placed, the box reports where that placement landed — the wanted
-// point plus the same displacement — so the correction collapses to zero instead of
-// compounding.
-assert.deepEqual(
-  exported.tooltipPlacement(pillBox, { ...flat, left: 696, top: 448 }, { left: 576, top: 418 }, { innerWidth: 1280, innerHeight: 800 }),
-  { left: 576, top: 418 },
-  "a second pass is stable, not cumulative",
+  exported.tooltipPlacement({ ...pillBox, top: 740, bottom: 762 }, { innerWidth: 1280, innerHeight: 800 }),
+  { right: 580, bottom: 68, maxHeight: 732 },
+  "a pill at the bottom of the window still opens upwards",
 );
 
-assert.doesNotMatch(source, /Math\.min\(anchor\.left/, "placement no longer arithmetic on the left edge");
+// No measurement means no hidden first frame: the panel is placed on the first paint.
+assert.doesNotMatch(source, /visibility: "hidden"/, "the panel is not parked hidden while it measures");
+assert.match(source, /doc\.body\.appendChild\(panel\)/, "the panel is mounted on the body, outside the composer");
+assert.match(source, /panel\.remove\(\)/, "and taken off again when the pointer leaves");
 assert.match(source, /addEventListener\("resize"/, "a resize re-anchors the panel");
-assert.match(source, /visibility: "hidden"/, "it is measured before it is shown");
-
 // A render that shows nothing must take the same number of hooks as one that shows a
 // reading: a hook after an early return makes React throw error #310 and the pill
 // disappears from the composer entirely.
