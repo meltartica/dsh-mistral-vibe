@@ -12,7 +12,9 @@ dependencies. The two schema helpers it needs are vendored under `vendor/`.
 - **Two routes, two credentials.** `mistral-vibe` sends the Vibe Code key;
   `mistral-vibe-studio` sends a Studio key and never borrows the other one, so it spends
   the API allowance on purpose. With no Studio key it advertises no models and stays out
-  of the picker.
+  of the picker. When the Vibe allowance is spent, a turn is retried once on the Studio
+  key instead of failing — the two keys debit different buckets, so the turn still
+  finishes.
 - **Thinking levels per model**, limited to what the model publishes: `off` goes out as
   `reasoning_effort: "none"`, the rest verbatim. A model with no ladder gets no level
   control and is never sent an unsupported effort.
@@ -139,10 +141,18 @@ an HTTP header value. If the command fails, the stored key is used, so a bad com
 degrades instead of breaking the turn.
 
 The pill therefore names the bucket the credential implies: API after a pasted key, Vibe
-while a `credentialCommand` is set. Composer occupants are handed no props, so it cannot
-see which provider the model picker is on. Both buckets and the reset date are under the
-cursor. Measuring a switch means comparing the two meters in the Mistral console; no API
-answers that.
+while a `credentialCommand` is set, and — once Mistral has refused a call — whichever
+bucket that refusal named. Composer occupants are handed no props, so it cannot see which
+provider the model picker is on. Both buckets and the reset date are under the cursor.
+Measuring a switch means comparing the two meters in the Mistral console; no API answers
+that.
+
+**The one working switch is the credential.** Measured on 2026-11-30 with both keys on the
+same EDU account: the key in the row answered `402 billing_vibe_budget_exhausted` for
+every model, while a Studio key answered `200` and moved `api_budget` from 0% to 0.000061%.
+Same account, same endpoint, same body — the bucket follows the key, not the request. So a
+spent Vibe allowance retries once on the Studio key (before anything is streamed, so the
+retry cannot duplicate output), and the pill follows the bucket that served.
 
 Ranked ways to keep Vibe-allowance usage: drive `mistral-vibe` itself and expose it as a
 local route (the traffic is genuinely the product's); send a Vibe session credential
@@ -222,8 +232,8 @@ restart DeepSeek Harness to pick the file up.
 - **A spent allowance says which one.** A `402` carries Mistral's own type —
   `{"message":"Vibe budget exhausted.","type":"billing_vibe_budget_exhausted","code":"2304"}`
   — so the turn fails with that sentence plus where to read the reset, not with "lack of
-  credit". Today every model on this account answers that, because the Vibe bucket is at
-  100% until it resets on the 1st.
+  credit". With a Studio key configured the turn does not fail at all: it is retried on
+  that credential and finishes on the API allowance.
 - **Rate-limit headers are captured, but Mistral sends none.** No `ratelimit-*` header
   appears on a `200`, `401` or `402` from Mistral, so the capture is dormant: the local
   refusal only acts when something in front of the API adds those headers. Then they are

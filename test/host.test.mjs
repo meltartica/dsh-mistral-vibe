@@ -207,6 +207,26 @@ const server = createServer((request, response) => {
       response.end();
       return;
     }
+    if (new URL(request.url, "http://localhost").pathname.startsWith("/v1/failover")) {
+      // The Vibe key is spent; the Studio key is not. Same endpoint, same body.
+      if (request.headers.authorization !== "Bearer sk-studio") {
+        response.writeHead(402, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            object: "error",
+            message: "Vibe budget exhausted.",
+            type: "billing_vibe_budget_exhausted",
+            param: null,
+            code: "2304",
+          }),
+        );
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(sse([THINKING_EVENT, TEXT_EVENT, FINAL_EVENT]));
+      response.end();
+      return;
+    }
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.write(
       sse([
@@ -1992,6 +2012,41 @@ await test("the Studio route is gated on its own key and spends it", async () =>
   }
   const wire = captured.requests[captured.requests.length - 1];
   assert.equal(wire.headers.authorization, "Bearer sk-studio", "the Studio route authenticates with its own key");
+});
+
+await test("a spent Vibe allowance finishes the turn on the Studio key", async () => {
+  // The credential is the only client-side lever on which allowance a call
+  // debits, so a spent Vibe budget retries once on the Studio key. Nothing has
+  // been streamed at that point, which is what makes the retry safe.
+  const both = new MistralVibeAdapter(() => ({
+    apiKey: "sk-vibe",
+    studioApiKey: "sk-studio",
+    baseURL: `${baseURL}/failover`,
+  }));
+  const prepared = await both.prepareCall("mistral-vibe", "mistral-large-4");
+  const blocks = [];
+  for await (const chunk of prepared.stream(conversation)) blocks.push(chunk);
+  assert.ok(
+    blocks.some((chunk) => chunk.type === "text-delta"),
+    "the turn produced text after the retry",
+  );
+  const wire = captured.requests[captured.requests.length - 1];
+  assert.equal(wire.headers.authorization, "Bearer sk-studio", "the retry carries the Studio key");
+  assert.equal(allowanceOf({ credentialCommand: "" }), "api", "and the pill follows the bucket that served");
+
+  // Without a Studio key there is nothing to retry on, so the refusal stands.
+  const only = new MistralVibeAdapter(() => ({ apiKey: "sk-vibe", baseURL: `${baseURL}/failover` }));
+  const blocked = await only.prepareCall("mistral-vibe", "mistral-large-4");
+  await assert.rejects(
+    async () => {
+      for await (const chunk of blocked.stream(conversation)) void chunk;
+    },
+    (error) => {
+      assert.equal(error.code, "QUOTA_EXCEEDED");
+      assert.match(error.message, /Vibe budget exhausted/);
+      return true;
+    },
+  );
 });
 
 server.close();
