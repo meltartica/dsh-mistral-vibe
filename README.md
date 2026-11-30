@@ -30,14 +30,20 @@ dependencies. The two schema helpers it needs are vendored under `vendor/`.
   the levels. The catalogue is a build-time snapshot of that record; a live
   `/v1/models` read outranks it on vision, so a capability change does not have to wait
   for a release.
+- **Two routes, two allowances.** A Studio key adds a second provider id,
+  **Mistral Vibe (Studio)**, which authenticates with that key and never borrows the
+  Vibe Code one — so a request through it spends the API allowance on purpose. With no
+  Studio key the route advertises no models and stays out of the picker.
 - **A settings page** at Settings → **Mistral Vibe**: both credentials with an eye toggle,
   the endpoint, and the model list with its ladder, modality and window on every row.
 - **Secrets stay out of the row file.** A saved key goes to the credential store; the
   YAML keeps only the reference.
-- **No quota fiction.** Mistral exposes no readable allowance (`/v1/billing/subscription`
-  returns a plan name and nothing else), so the page shows no meter. The route still
-  captures rate-limit headers and refuses a call locally when a header already reported
-  `remaining: 0`.
+- **A live allowance meter.** `GET /v1/billing/budget` answers both of Mistral's
+  buckets, so a pill left of the composer shows the one that will stop a turn first,
+  with both buckets and the reset date under the cursor. It reads this plugin's own
+  route, not the session, so it does not depend on which model is selected. The route
+  still captures rate-limit headers and refuses a call locally when a header already
+  reported `remaining: 0`.
 
 ## Install
 
@@ -73,7 +79,7 @@ Settings → **Mistral Vibe** owns every field. The same row is editable in
 | `displayName` | `Mistral Vibe` | the label the picker shows for this route |
 | `baseURL` | `https://api.mistral.ai/v1` | chat and model-list endpoint |
 | `apiKey` | — | Vibe Code key, sent as `Authorization: Bearer` |
-| `studioApiKey` | — | Studio/API key for account reads; falls back to the Vibe Code key |
+| `studioApiKey` | — | Studio/API key: authenticates the second route, and reads the budget; falls back to the Vibe Code key for the read |
 | `apiKeyEnv` | `MISTRAL_API_KEY` | credential-store name consulted when the row is empty |
 | `disabledModels` | `[]` | ids hidden from the picker, still listed on the page |
 | `modelsJson` | `""` | the stored model list, written by **Fetch available models** |
@@ -179,8 +185,9 @@ before this field existed; restart DeepSeek Harness to pick the file up.
 | `GET /mistral-vibe/config` | the row as the page needs it, plus `build` — no key values |
 | `POST /mistral-vibe/config` | save `apiKey`, `studioApiKey`, `baseURL`, `displayName`, `disabledModels`, `bypassRewrite` |
 | `POST /mistral-vibe/discover` | merge `GET /v1/models` into the stored list; answers `{source, added, models, persisted}` |
+| `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint + credential |
 
-All three answer any caller, loopback or not. They hold no credential material:
+All four answer any caller, loopback or not. They hold no credential material:
 the key values never cross to the browser, and none of them is a token check.
 
 ### Which allowance a call lands in
@@ -193,7 +200,7 @@ decide what a caller can do about that, all checked against the live API:
 | --- | --- |
 | is it the model id? | no — `mistral-vibe-cli-latest`, `mistral-vibe-cli-with-tools` and `mistral-vibe-cli-fast` are aliases of ordinary models, and every row reports the same `billing_model_name` (`mistral-medium-3-5`, `mistral-small-2603`) |
 | is it the host? | no — Vibe's own default is `https://api.mistral.ai/v1`, the same endpoint this route calls |
-| is it readable? | no — `/v1/billing/subscription` answers `{plan_name, payg_enabled, …}` with no counter; the console page is the only meter |
+| is it readable? | yes, from `GET /v1/billing/budget` — not from `/v1/billing/subscription`, which answers `{plan_name, payg_enabled, …}` with no counter. The budget endpoint returns both buckets, which is what the composer pill draws |
 
 What remains is the credential. Vibe's own harness never resolves a key itself: the
 host hands it a credential with an expiry and a revision, which is a minted session
@@ -250,11 +257,13 @@ It exits 0 with `SKIP` when no harness is installed, so it is safe in CI.
 
 ## Notes / limitations
 
-- **No quota reading.** `/v1/billing/subscription` returns
-  `{"plan_name": …}` and no money fields; roughly three dozen other candidates
-  (`/v1/billing/usage`, `/v1/credits`, `/v1/vibe-code/usage`, …) answer
-  `404 no Route matched`. The console's API and Vibe Code allowances are not readable
-  through the API, so this plugin does not pretend to show them.
+- **The allowance is readable, the spend is derived.** `GET /v1/billing/budget` answers
+  `usage_percentage` and `initial_budget` per bucket; the spent figure on the pill is
+  computed from those two, because the endpoint has no amount field. It needs the key's
+  `see_org_inference_usage` permission — a `403` means the key cannot read it, and the
+  pill stays hidden rather than inventing a number. `/v1/billing/subscription` still
+  answers a plan name and nothing else, and `/v1/billing/usage` is still
+  `404 no Route matched`.
 - **A discovered model's ladder depends on models.dev.** An id models.dev does not know
   keeps "levels unknown": no level control, and no `reasoning_effort` on the wire.
 - **Replay is sanitised.** Every request is rebuilt from the fields Mistral declares:

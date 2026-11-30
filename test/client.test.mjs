@@ -72,6 +72,9 @@ globalThis.fetch = async (url, init) => {
 
 let registration;
 globalThis.window = {
+  // The pill measures itself on hover, so the fake window carries a viewport.
+  innerWidth: 1280,
+  innerHeight: 800,
   __ModuleLoader__: {
     load: (value) => {
       registration = value;
@@ -94,7 +97,9 @@ const registrations = [];
 const slotsService = {
   inject(name, callback) {
     assert.ok(
-      name === "settings.section" || name === "settings.section.icon",
+      name === "settings.section" ||
+        name === "settings.section.icon" ||
+        name === "conversation.input.right",
       `unexpected slot request: ${name}`,
     );
     callback();
@@ -110,11 +115,15 @@ assert.deepEqual(exported.inject, ["slots"], "waiting only on slots can never we
 assert.equal(typeof exported.apply, "function");
 assert.equal(exported.apply({ slots: slotsService }), undefined, "apply returns undefined; disposal is the loader's");
 
-assert.equal(registrations.length, 2, "the page and its nav glyph are both registered");
+assert.equal(registrations.length, 3, "the page, its nav glyph and the allowance pill are all registered");
 const cell = registrations.find((entry) => entry.meta.name === "settings.section");
 const glyph = registrations.find((entry) => entry.meta.name === "settings.section.icon");
+const pill = registrations.find((entry) => entry.meta.name === "conversation.input.right");
 assert.ok(cell !== undefined, "the settings section is registered");
 assert.ok(glyph !== undefined, "the nav glyph is registered under the same id");
+assert.ok(pill !== undefined, "the allowance pill claims the composer slot");
+assert.equal(pill.meta.id, "mistral-vibe-quota", "the pill uses an id of its own");
+assert.equal(typeof pill.component, "function", "the pill registration renders a component");;
 assert.equal(cell.meta.id, "mistral-vibe", "a fresh cell id, so no shipped section is replaced");
 assert.equal(typeof cell.meta.order, "number", "order is numeric");
 assert.equal(typeof cell.meta.label, "function", "the label is a thunk so it follows the locale");
@@ -334,9 +343,61 @@ assert.doesNotMatch(source, /Usage & limits/, "the usage card is gone");
 assert.doesNotMatch(source, /billing\/subscription|readSubscription/, "no billing read remains");
 assert.doesNotMatch(source, /quotaCard|planFields/, "its renderers are gone too");
 
+/* ------------------------------------------------------------- quota pill */
+
+// The composer slot hands its occupants no props at all (the shell renders
+// `conversation.input.right` with `{}`), so the pill must stand on its own. These
+// renders pass nothing, which is exactly what the shell passes.
+const BUDGETS = {
+  api: { used: 0, limit: 15, remaining: 15, percentage: 0, currency: "USD", resetAt: "2026-12-01T00:00:00Z", payg: false },
+  vibe: { used: 11.69, limit: 150, remaining: 138.31, percentage: 7.79, currency: "USD", resetAt: "2026-12-01T00:00:00Z", payg: false },
+};
+
+seedHooks({ 0: { budgets: BUDGETS, spends: "api" }, 1: null });
+const apiPill = flatten(elements(exported.QuotaPill({}))).join(" ");
+assert.match(apiPill, /API/, "the pill names the bucket it shows");
+assert.match(apiPill, /\$0\.00 \/ \$15\.00/, "a pasted key debits the API allowance, so that is the number");
+
+// A credential command is how usage still lands on the Vibe allowance.
+seedHooks({ 0: { budgets: BUDGETS, spends: "vibe" }, 1: null });
+assert.match(
+  flatten(elements(exported.QuotaPill({}))).join(" "),
+  /Vibe \$11\.69 \/ \$150\.00/,
+  "a minted credential puts the Vibe allowance first",
+);
+
+// Hover measures the pill and draws the tooltip; the other bucket and the reset
+// date only exist there.
+seedHooks({ 0: { budgets: BUDGETS, spends: "api" }, 1: { left: 100, top: 500 } });
+const tooltip = flatten(elements(exported.QuotaPill({}))).join(" ");
+assert.match(tooltip, /Vibe Code/, "the tooltip names both buckets");
+assert.match(tooltip, /\$11\.69 \/ \$150\.00/, "…and carries the one the pill left out");
+assert.match(tooltip, /Resets 2026-12-01/, "the reset date is readable somewhere");
+
+// One bucket alone still renders; nothing at all renders nothing.
+seedHooks({ 0: { budgets: { vibe: BUDGETS.vibe }, spends: "api" }, 1: null });
+assert.match(
+  flatten(elements(exported.QuotaPill({}))).join(" "),
+  /Vibe \$11\.69/,
+  "the surviving bucket stands in for the one that is missing",
+);
+seedHooks({ 0: { budgets: null }, 1: null });
+assert.equal(exported.QuotaPill({}), null, "no usable bucket draws nothing");
+seedHooks({});
+assert.equal(exported.QuotaPill({}), null, "no reading yet draws nothing");
+assert.equal(exported.primaryBucket(undefined, "api"), undefined, "an absent snapshot picks nothing");
+assert.equal(exported.primaryBucket({ api: BUDGETS.api }, "vibe").label, "API", "the label follows the bucket shown");
+
+// Independence from the session is a contract, not a coincidence.
+assert.doesNotMatch(source, /useProjection|modelSelection/, "the pill reads no session projection");
+assert.match(source, /cache: "no-store"/, "the pill's poll never reads a stale allowance");
+assert.match(source, /class PillBoundary extends React\.Component/, "a throw in the pill is contained");
+assert.match(source, /position: "fixed"/, "the tooltip escapes the composer's overflow box");
+
 console.log("PASS client half registers the settings.section page Mistral Vibe");
 console.log("PASS the nav glyph is registered under the same id (settings.section.icon)");
 console.log("PASS the page talks to /mistral-vibe/config and /mistral-vibe/discover");
 console.log("PASS no schema form, no plugins.row.config, no harness UI imports");
 console.log("PASS a populated render shows both key cards and the model list");
+console.log("PASS the quota pill needs no props and shows the allowance this route debits");
 console.log(`PASS apply() is inert without services (${calls.length} fetch calls at import)`);
