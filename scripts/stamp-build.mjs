@@ -5,7 +5,9 @@
  * "the fix is loaded" are different claims. The stamp makes the difference
  * observable: `apply()` logs it, `GET /mistral-vibe/config` returns it, and the
  * settings page prints it. It is the hash of the file *without* the stamp line,
- * so re-stamping the same source is a no-op and an edit always changes it.
+ * so re-stamping the same source is a no-op and an edit always changes it. The
+ * digest is taken over LF-normalised text, so a CRLF checkout and an LF checkout
+ * of the same source reach the same stamp instead of fighting each other.
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -23,7 +25,8 @@ if (!STAMP.test(source)) {
   process.exit(1);
 }
 
-const bare = source.replace(STAMP, 'const BUILD = "";');
+const normalized = source.replace(/\r\n/g, "\n");
+const bare = normalized.replace(STAMP, 'const BUILD = "";');
 const digest = createHash("sha256").update(bare).digest("hex").slice(0, 8);
 const next = source.replace(STAMP, `const BUILD = "${version}+${digest}";`);
 
