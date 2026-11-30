@@ -26,6 +26,7 @@ import {
   sanitizeMessages,
   credentialFromCommand,
   quotaCacheKey,
+  rememberAllowance,
   trimToByteBudget,
   stripWireFields,
   settingsServiceOf,
@@ -1174,9 +1175,13 @@ await test("a spent allowance names the bucket that ran out", async () => {
       assert.match(error.message, /Vibe budget exhausted\./, "Mistral's own sentence survives");
       assert.match(error.message, /Vibe Code allowance/, "the message names the allowance");
       assert.match(error.message, /billing\/budget/, "and where to read the reset");
+      // The refusal is also the only place the bucket is named, so it is recorded
+      // and the pill stops guessing from the credential.
+      assert.equal(allowanceOf({ credentialCommand: "" }), "vibe", "the refusal teaches the pill");
       return true;
     },
   );
+  rememberAllowance(undefined);
 });
 
 await test("a credential command decides what this route authenticates as", async () => {
@@ -1900,6 +1905,23 @@ await test("the allowance a call debits follows the credential source", async ()
   assert.equal(allowanceOf({ credentialCommand: "   " }), "api", "whitespace is not a command");
   assert.equal(allowanceOf({ credentialCommand: "vibe auth print-token" }), "vibe");
   assert.equal(allowanceOf({ apiKey: "sk-vibe", credentialCommand: "op read x" }), "vibe", "the command wins");
+
+  // The heuristic is a guess, and on 2026-11-30 it was wrong: a pasted key still
+  // debited the Vibe allowance for every model. A refusal names the bucket, and
+  // that answer outranks the guess until it goes stale.
+  rememberAllowance("vibe");
+  assert.equal(allowanceOf(undefined), "vibe", "an observed refusal outranks the guess");
+  assert.equal(allowanceOf({ credentialCommand: "" }), "vibe", "…whatever the credential looks like");
+
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 7 * 60 * 60 * 1000;
+    assert.equal(allowanceOf(undefined), "api", "after six hours the guess is back");
+  } finally {
+    Date.now = realNow;
+  }
+  rememberAllowance(undefined);
+  assert.equal(allowanceOf(undefined), "api", "a cleared observation restores the guess");
 });
 
 await test("a key never lands in the profile when the credential store refuses it", async () => {
