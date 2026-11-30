@@ -174,6 +174,20 @@ const server = createServer((request, response) => {
       response.end(JSON.stringify({ message: "Unauthorized" }));
       return;
     }
+    if (new URL(request.url, "http://localhost").pathname.startsWith("/v1/blocked")) {
+      // The shape Mistral answers with when an allowance is spent, verbatim.
+      response.writeHead(402, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          object: "error",
+          message: "Vibe budget exhausted.",
+          type: "billing_vibe_budget_exhausted",
+          param: null,
+          code: "2304",
+        }),
+      );
+      return;
+    }
     if (new URL(request.url, "http://localhost").pathname.startsWith("/v1/plain")) {
       // A reply that never opens a second block: the only text block is still
       // open when the stream ends, which is exactly the shape that leaked
@@ -1107,6 +1121,62 @@ await test("rate-limit headers are captured and an exhausted budget refuses earl
     if (chunk.type === "finish") seen += 1;
   }
   assert.equal(seen, 1, "a healthy budget still streams");
+});
+
+await test("a duration reset is understood and a stale reading stops refusing", async () => {
+  // Mistral sends no ratelimit-* header today, but a proxy in front of it can, and
+  // the shapes that matter are the ones that would pin a refusal in place.
+  const durationBucket = credentialBucket("duration-key");
+  const reading = captureLimits(
+    new Map([
+      ["ratelimit-limit", "60"],
+      ["ratelimit-remaining", "0"],
+      ["ratelimit-reset", "6m0s"],
+    ]),
+    "chat",
+    durationBucket,
+  );
+  assert.equal(reading.rpm.remaining, 0);
+  assert.ok(
+    reading.rpm.resetAt > Date.now() + 5 * 60 * 1000 && reading.rpm.resetAt <= Date.now() + 6 * 60 * 1000,
+    "6m0s is read as six minutes, not as NaN",
+  );
+
+  // A zeroed budget with no readable reset would refuse every call forever: a
+  // refused call never sends the request that would refresh the reading.
+  const blind = credentialBucket("blind-key");
+  captureLimits(new Map([["ratelimit-remaining", "0"]]), "chat", blind);
+  assert.equal(limitSnapshot(blind).rpm.remaining, 0);
+
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 11 * 60 * 1000;
+    assert.equal(limitSnapshot(blind).rpm.remaining, undefined, "a reading older than ten minutes is not evidence");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+await test("a spent allowance names the bucket that ran out", async () => {
+  const adapter = new MistralVibeAdapter(() => ({ apiKey: "blocked-key", baseURL: `${baseURL}/blocked` }));
+  const prepared = await adapter.prepareCall("mistral-vibe", "mistral-large-4");
+  await assert.rejects(
+    async () => {
+      for await (const chunk of prepared.stream({
+        ...conversation,
+        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      })) {
+        void chunk;
+      }
+    },
+    (error) => {
+      assert.equal(error.code, "QUOTA_EXCEEDED");
+      assert.match(error.message, /Vibe budget exhausted\./, "Mistral's own sentence survives");
+      assert.match(error.message, /Vibe Code allowance/, "the message names the allowance");
+      assert.match(error.message, /billing\/budget/, "and where to read the reset");
+      return true;
+    },
+  );
 });
 
 await test("a credential command decides what this route authenticates as", async () => {

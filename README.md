@@ -27,7 +27,9 @@ dependencies. The two schema helpers it needs are vendored under `vendor/`.
   for a release.
 - **A settings page** at Settings → **Mistral Vibe**: both credentials with an eye
   toggle, the endpoint, and the model list with ladder, modality and window per row.
-- **A live allowance meter** left of the composer, drawn from `GET /v1/billing/budget`.
+- **A live allowance meter** left of the composer, drawn from `GET /v1/billing/budget`:
+  the bucket this route debits, with both buckets and the reset date under the cursor.
+  When the read fails it says why instead of disappearing.
 - **Secrets stay out of the row file.** A saved key goes to the credential store and the
   YAML keeps only the reference; the page receives `hasKey` booleans, never a value.
 
@@ -213,11 +215,21 @@ restart DeepSeek Harness to pick the file up.
 - **The allowance is readable, the spend is derived.** `GET /v1/billing/budget` answers
   `usage_percentage` and `initial_budget` per bucket; the spent figure is computed from
   those, because the endpoint has no amount field. It needs the key's
-  `see_org_inference_usage` permission — a `403` means the key cannot read it and the pill
-  stays hidden rather than inventing a number. `/v1/billing/subscription` answers a plan
-  name and nothing else; `/v1/billing/usage` is `404 no Route matched`.
-- **Rate-limit readings are per credential.** A `remaining: 0` header on one key refuses
-  only that key's calls, so one budget running dry never strands the other route.
+  `see_org_inference_usage` permission — a `403` leaves a muted "allowance —" pill whose
+  tooltip names the missing permission, rather than inventing a number.
+  `/v1/billing/subscription` answers a plan name and nothing else; `/v1/billing/usage` is
+  `404 no Route matched`.
+- **A spent allowance says which one.** A `402` carries Mistral's own type —
+  `{"message":"Vibe budget exhausted.","type":"billing_vibe_budget_exhausted","code":"2304"}`
+  — so the turn fails with that sentence plus where to read the reset, not with "lack of
+  credit". Today every model on this account answers that, because the Vibe bucket is at
+  100% until it resets on the 1st.
+- **Rate-limit headers are captured, but Mistral sends none.** No `ratelimit-*` header
+  appears on a `200`, `401` or `402` from Mistral, so the capture is dormant: the local
+  refusal only acts when something in front of the API adds those headers. Then they are
+  read per credential, and a reading expires after ten minutes — a zeroed budget whose
+  reset cannot be parsed would otherwise refuse every call forever, since a refused call
+  never sends the request that would refresh the reading.
 - **Replay is sanitised.** Every request is rebuilt from the fields Mistral declares:
   `role`, `content`, and `tool_calls` with `id`/`type`/`function`. Reasoning replays the
   way Vibe replays it — `{"type":"thinking","thinking":[{"type":"text",…}]}` chunks inside

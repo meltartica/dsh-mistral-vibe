@@ -381,10 +381,25 @@ assert.match(
   /Vibe \$11\.69/,
   "the surviving bucket stands in for the one that is missing",
 );
-seedHooks({ 0: { budgets: null }, 1: null });
-assert.equal(exported.QuotaPill({}), null, "no usable bucket draws nothing");
+// A read the route could not complete is information: name the reason instead of
+// hiding the pill and letting the composer look like there was nothing to show.
+seedHooks({ 0: { budgets: null, spends: "api", source: "unavailable", error: "MISSING_CREDENTIAL" }, 1: null });
+const unavailable = elements(exported.QuotaPill({}));
+assert.match(flatten(unavailable).join(" "), /allowance —/, "an unreadable allowance still shows");
+assert.match(
+  unavailable[0].props.title,
+  /No Studio key/,
+  "the reason the reading is missing is on the pill",
+);
+assert.match(unavailable[0].props.style.borderStyle, /dashed/, "and it reads as muted, not as a number");
+seedHooks({ 0: { budgets: null, spends: "api", source: "unavailable", error: "AUTH" }, 1: null });
+assert.match(
+  elements(exported.QuotaPill({}))[0].props.title,
+  /see_org_inference_usage/,
+  "a 403 names the permission the key lacks",
+);
 seedHooks({});
-assert.equal(exported.QuotaPill({}), null, "no reading yet draws nothing");
+assert.equal(exported.QuotaPill({}), null, "nothing has loaded yet, so nothing is drawn");
 assert.equal(exported.primaryBucket(undefined, "api"), undefined, "an absent snapshot picks nothing");
 assert.equal(exported.primaryBucket({ api: BUDGETS.api }, "vibe").label, "API", "the label follows the bucket shown");
 
