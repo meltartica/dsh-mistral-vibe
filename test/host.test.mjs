@@ -19,6 +19,7 @@ import {
   modelsDevFacts,
   limitSnapshot,
   sanitizeMessages,
+  credentialFromCommand,
   trimToByteBudget,
   stripWireFields,
   settingsServiceOf,
@@ -718,6 +719,7 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
     "apiKeyEnv",
     "baseURL",
     "bypassRewrite",
+    "credentialCommand",
     "disabledModels",
     "discoveredInfo",
     "discoveredModels",
@@ -1083,6 +1085,33 @@ await test("rate-limit headers are captured and an exhausted budget refuses earl
     if (chunk.type === "finish") seen += 1;
   }
   assert.equal(seen, 1, "a healthy budget still streams");
+});
+
+await test("a credential command decides what this route authenticates as", async () => {
+  // Mistral separates a Vibe session credential from an API key server-side; the
+  // model id cannot be the signal, because mistral-vibe-cli-latest is an alias of
+  // mistral-medium-latest and both bill as mistral-medium-3-5. So the only lever
+  // is which bearer goes out, and a command is how one reaches the wire.
+  const minted = credentialFromCommand("print-a-token", () => "  minted-session-token  \nignored\n");
+  assert.equal(minted, "minted-session-token", "the first non-empty line, trimmed");
+
+  // Cached for a minute: a keyring read or a login call on every request is worse.
+  let calls = 0;
+  const counted = (command) => {
+    calls += 1;
+    return `token-${calls}`;
+  };
+  const first = credentialFromCommand("cache-probe", counted);
+  const second = credentialFromCommand("cache-probe", counted);
+  assert.equal(first, "token-1");
+  assert.equal(second, "token-1", "the cached value is reused");
+  assert.equal(calls, 1, "the command ran once");
+
+  // A failing command falls back to the stored key rather than failing the turn.
+  assert.equal(credentialFromCommand("boom", () => { throw new Error("no such binary"); }), undefined);
+  // Junk that cannot be a header value is ignored, not sent.
+  assert.equal(credentialFromCommand("junk", () => "two words"), undefined);
+  assert.equal(credentialFromCommand("", () => "never"), undefined);
 });
 
 await test("a body too large for the gateway is trimmed from the oldest turn", async () => {

@@ -77,6 +77,7 @@ Settings → **Mistral Vibe** owns every field. The same row is editable in
 | `apiKeyEnv` | `MISTRAL_API_KEY` | credential-store name consulted when the row is empty |
 | `disabledModels` | `[]` | ids hidden from the picker, still listed on the page |
 | `modelsJson` | `""` | the stored model list, written by **Fetch available models** |
+| `credentialCommand` | `""` | shell command whose first output line is the bearer to send, re-read once a minute |
 | `bypassRewrite` | `true` | send `x-bili-passthrough: 1` so an in-process rewriter relays the body verbatim |
 
 Both keys are `role("secret")` and `volatile()`. The page never receives either value —
@@ -181,6 +182,52 @@ before this field existed; restart DeepSeek Harness to pick the file up.
 
 All three answer any caller, loopback or not. They hold no credential material:
 the key values never cross to the browser, and none of them is a token check.
+
+### Which allowance a call lands in
+
+Mistral draws Vibe usage and API usage from two allowances, and from December 2026
+a call made by a third-party harness counts against the API one. Three facts
+decide what a caller can do about that, all checked against the live API:
+
+| question | answer |
+| --- | --- |
+| is it the model id? | no — `mistral-vibe-cli-latest`, `mistral-vibe-cli-with-tools` and `mistral-vibe-cli-fast` are aliases of ordinary models, and every row reports the same `billing_model_name` (`mistral-medium-3-5`, `mistral-small-2603`) |
+| is it the host? | no — Vibe's own default is `https://api.mistral.ai/v1`, the same endpoint this route calls |
+| is it readable? | no — `/v1/billing/subscription` answers `{plan_name, payg_enabled, …}` with no counter; the console page is the only meter |
+
+What remains is the credential. Vibe's own harness never resolves a key itself: the
+host hands it a credential with an expiry and a revision, which is a minted session
+token, not a pasted API key. So the lever is **which bearer goes out**, and
+`credentialCommand` is that lever:
+
+```yaml
+# cordis.patch.yml, in the llm-mistral-vibe row
+credentialCommand: vibe auth print-token      # whatever prints a usable bearer
+```
+
+The first non-empty line of stdout is used, cached for 60 s, and ignored when it
+cannot be an HTTP header value. If the command fails, the stored key is used, so a
+bad command degrades instead of breaking the turn.
+
+**Measuring it**: run the same prompt twice — once with the row untouched, once with
+a command that prints the other credential — then compare the two meters in the
+Mistral console. There is no API that answers this, so the console is the test.
+
+Three ways to keep Vibe-allowance usage, in order of how well they hold up:
+
+1. **Drive Vibe itself.** Run `mistral-vibe` locally and expose it to the harness as
+   a local route; the traffic is genuinely the product's, and the allowance applies
+   by design.
+2. **Send a Vibe session credential** through `credentialCommand`. Cheapest to wire,
+   but the token expires, and a client that is not Vibe can still be told apart from
+   one that is.
+3. **Rotate keys across seats.** Mechanically `credentialCommand` can print a
+   different key each minute; each account's free allowance then applies separately.
+   It needs paid seats (the Free plan loses API usage entirely), and an account that
+   looks like a pool gets enforced against.
+
+If neither allowance was ever exhausted, none of this matters: the change moves
+which counter a call debits, not the size of the allowance.
 
 ### Auditing against the installed harness
 
