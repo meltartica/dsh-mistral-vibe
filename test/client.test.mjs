@@ -381,6 +381,68 @@ assert.match(
   /Vibe \$11\.69/,
   "the surviving bucket stands in for the one that is missing",
 );
+// Placement is arithmetic, so it can be checked without a browser. Every case here
+// is one the old `left: min(anchor.left, innerWidth - width - 8)` got wrong.
+const flat = { left: 0, top: 0, width: 244, height: 104 };
+const pillBox = { left: 600, top: 500, right: 700, bottom: 522 };
+assert.deepEqual(
+  exported.tooltipPlacement(pillBox, flat, { left: 0, top: 0 }, { innerWidth: 1280, innerHeight: 800 }),
+  { left: 456, top: 388 },
+  "the panel right-aligns to the pill and sits above it",
+);
+
+// A sidebar narrows the column: the panel is pulled left, never past the margin.
+assert.equal(
+  exported.tooltipPlacement(pillBox, flat, { left: 0, top: 0 }, { innerWidth: 500, innerHeight: 800 }).left,
+  248,
+  "a narrow column clamps the panel inside the viewport",
+);
+
+// No room above: it flips below instead of hanging over the top edge.
+assert.deepEqual(
+  exported.tooltipPlacement(
+    { ...pillBox, top: 40, bottom: 62 },
+    flat,
+    { left: 0, top: 0 },
+    { innerWidth: 1280, innerHeight: 800 },
+  ),
+  { left: 456, top: 70 },
+  "a pill near the top edge puts the panel below itself",
+);
+
+// A transformed ancestor displaces a fixed element: the displacement is added back.
+assert.deepEqual(
+  exported.tooltipPlacement(pillBox, { ...flat, left: 120, top: 30 }, { left: 0, top: 0 }, { innerWidth: 1280, innerHeight: 800 }),
+  { left: 576, top: 418 },
+  "the ancestor offset is carried into the final position",
+);
+// Once it has been placed, the box reports where that placement landed — the wanted
+// point plus the same displacement — so the correction collapses to zero instead of
+// compounding.
+assert.deepEqual(
+  exported.tooltipPlacement(pillBox, { ...flat, left: 696, top: 448 }, { left: 576, top: 418 }, { innerWidth: 1280, innerHeight: 800 }),
+  { left: 576, top: 418 },
+  "a second pass is stable, not cumulative",
+);
+
+assert.doesNotMatch(source, /Math\.min\(anchor\.left/, "placement no longer arithmetic on the left edge");
+assert.match(source, /addEventListener\("resize"/, "a resize re-anchors the panel");
+assert.match(source, /visibility: "hidden"/, "it is measured before it is shown");
+
+// A render that shows nothing must take the same number of hooks as one that shows a
+// reading: a hook after an early return makes React throw error #310 and the pill
+// disappears from the composer entirely.
+seedHooks({ 0: null });
+elements(exported.QuotaPill({}));
+const emptyHooks = hookSeeds.cursor;
+seedHooks({ 0: { budgets: BUDGETS, spends: "api" }, 1: { left: 100, top: 500, right: 220, bottom: 522 } });
+elements(exported.QuotaPill({}));
+assert.equal(
+  hookSeeds.cursor,
+  emptyHooks,
+  "the hook order is identical whether or not there is a reading to show",
+);
+
 // A read the route could not complete is information: name the reason instead of
 // hiding the pill and letting the composer look like there was nothing to show.
 seedHooks({ 0: { budgets: null, spends: "api", source: "unavailable", error: "MISSING_CREDENTIAL" }, 1: null });
