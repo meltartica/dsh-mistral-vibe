@@ -500,10 +500,67 @@ assert.match(source, /cache: "no-store"/, "the pill's poll never reads a stale a
 assert.match(source, /class PillBoundary extends React\.Component/, "a throw in the pill is contained");
 assert.match(source, /position: "fixed"/, "the tooltip escapes the composer's overflow box");
 
+// The sign-in card: a key or an account, and the account path only asks for a
+// browser round trip. The token never touches this page.
+assert.match(source, /const AUTH_URL = "\/mistral-vibe\/auth"/, "the page reads the sign-in status route");
+assert.match(source, /AUTH_LOGIN_URL/, "the page starts a sign-in through the host");
+assert.match(source, /AUTH_SIGNOUT_URL/, "the page can forget a sign-in");
+assert.match(populated, /Sign-in/, "the sign-in card renders");
+assert.match(populated, /Mistral account/, "the account mechanism is offered");
+assert.match(populated, /The keys below are used/, "key mode says which credential is in play");
+assert.doesNotMatch(populated, /Sign in with Mistral/, "the button is hidden while a key is in use");
+assert.doesNotMatch(populated, /signed in|Signed in/i, "a key-mode page claims no session");
+
+// With the account mechanism selected the card asks for the browser sign-in,
+// and a stored session is described instead of offered again.
+seedHooks({
+  0: {
+    displayName: "Mistral Vibe",
+    baseURL: "https://api.mistral.ai/v1",
+    apiKeyEnv: "MISTRAL_API_KEY",
+    authMode: "oidc",
+    hasKey: false,
+    hasStudioKey: false,
+    disabledModels: [],
+    models: [],
+  },
+  9: { mode: "oidc", issuer: "https://auth.mistral.ai", signedIn: false, pending: false },
+});
+const account = flatten(exported.MistralVibeSection()).join(" ");
+seedHooks({
+  0: {
+    displayName: "Mistral Vibe",
+    baseURL: "https://api.mistral.ai/v1",
+    apiKeyEnv: "MISTRAL_API_KEY",
+    authMode: "oidc",
+    hasKey: false,
+    hasStudioKey: false,
+    disabledModels: [],
+    models: [],
+  },
+  9: {
+    mode: "oidc",
+    issuer: "https://auth.mistral.ai",
+    signedIn: true,
+    email: "who@example",
+    expiresAt: Date.now() + 3600 * 1000,
+  },
+});
+const signedIn = flatten(exported.MistralVibeSection()).join(" ");
+seedHooks({});
+assert.match(account, /Sign in with Mistral/, "the account path offers the sign-in");
+assert.match(account, /Not signed in/, "an empty session says so");
+assert.match(account, /127\.0\.0\.1/, "the loopback callback is explained where the button is");
+assert.doesNotMatch(account, /Sign out/, "nothing to sign out of yet");
+assert.match(signedIn, /Signed in as who@example/, "a stored session names its account");
+assert.match(signedIn, /Sign out/, "a stored session can be forgotten");
+assert.doesNotMatch(signedIn, /Sign in with Mistral/, "no re-sign-in while a session is stored");
+
 console.log("PASS client half registers the settings.section page Mistral Vibe");
 console.log("PASS the nav glyph is registered under the same id (settings.section.icon)");
 console.log("PASS the page talks to /mistral-vibe/config and /mistral-vibe/discover");
 console.log("PASS no schema form, no plugins.row.config, no harness UI imports");
 console.log("PASS a populated render shows both key cards and the model list");
+console.log("PASS the sign-in card offers an account and describes the stored session");
 console.log("PASS the quota pill needs no props and shows the allowance this route debits");
 console.log(`PASS apply() is inert without services (${calls.length} fetch calls at import)`);

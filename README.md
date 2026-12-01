@@ -9,6 +9,10 @@ dependencies. The two schema helpers it needs are vendored under `vendor/`.
 
 ## What it does
 
+- **Two ways to authenticate.** A key, or a **Mistral account**: the route runs the
+  official client's own sign-in (same client id, PKCE public client, loopback callback) and
+  then sends the account's ID token as the bearer, with the organization headers the API
+  requires. Nothing about the flow is invented here.
 - **Two routes, two credentials.** `mistral-vibe` sends the Vibe Code key;
   `mistral-vibe-studio` sends a Studio key and never borrows the other one, so it spends
   the API allowance on purpose. With no Studio key it advertises no models and stays out
@@ -69,6 +73,15 @@ Settings → **Mistral Vibe** owns every field. The same row is editable in
 | `apiKey` | — | Vibe Code key, sent as `Authorization: Bearer` |
 | `studioApiKey` | — | Studio key: authenticates the second route and reads the budget |
 | `apiKeyEnv` | `MISTRAL_API_KEY` | credential-store name consulted when the row is empty |
+| `authMode` | `apiKey` | `apiKey` sends a key; `oidc` sends a signed-in account's ID token |
+| `oidcIssuer` | `https://auth.mistral.ai` | issuer, and the key under which the client registration is found |
+| `oidcClientId` | `829da7e7-…-8cca609c76d4` | the registration the official CLI uses; a public client, no secret |
+| `oidcAudience` | `https://api.mistral.ai` | the audience the ID token is minted for |
+| `oidcScope` | `openid offline_access email profile` | requested scope |
+| `oidcPort` | `8766` | loopback port for the sign-in callback |
+| `oidcOrganizationId` | `""` | organization to send; empty means discover it from `/v1/users/me/workspaces` |
+| `oidcWorkspaceId` | `""` | workspace to send, when the account has more than one |
+| `vibeUserAgent` | `true` | send `mistral-client-python/Mistral-Vibe/<version>` to Mistral's hosts instead of the harness User-Agent |
 | `credentialCommand` | `""` | shell command whose first output line is the bearer to send, re-read once a minute |
 | `vibeAttribution` | `true` | send `metadata.call_source: "vibe_code"` so a completion draws on the Vibe allowance instead of the API one; only sent to Mistral's own hosts |
 | `disabledModels` | `[]` | ids hidden from the picker, still listed on the page |
@@ -86,16 +99,56 @@ store **or** in the environment under `apiKeyEnv`, so a key exported in a shell 
 configured. If the credential store exists but refuses a write, saving fails loudly —
 a key is never written into `cordis.patch.yml` as a fallback.
 
+## Signing in with a Mistral account
+
+Mistral's own client offers two ways in, and this route now offers both. Set
+`authMode: oidc` (or press **Mistral account** on the settings page) and **Sign in with
+Mistral**: the browser opens Mistral's sign-in page, comes back to a loopback port, and the
+route sends the resulting **ID token** as the bearer from then on. No key is stored.
+
+Every piece of that is the official client's, read from
+[`mistralai/mistral-vibe`](https://github.com/mistralai/mistral-vibe) v3.2.0:
+
+| piece | value | where it comes from |
+| --- | --- | --- |
+| client id | `829da7e7-628f-4795-829a-8cca609c76d4` | `vibe/setup/auth/_oidc_config.py` |
+| issuer / audience | `https://auth.mistral.ai` / `https://api.mistral.ai` | same |
+| redirect | `http://127.0.0.1:8766/callback` | same |
+| scope | `openid offline_access email profile` | same |
+| proof | PKCE `S256`, public client, no secret | `_oidc_client.py` |
+| bearer | the **ID token**, not the access token | `_oidc_runtime.py:oidc_headers` |
+| tenant headers | `x-external-organization-id`, optional `x-external-workspace-id` | same |
+| tenant lookup | `GET {audience}/v1/users/me/workspaces` | `_oidc_tenant.py` |
+
+Three consequences worth knowing:
+
+- The CLI hides sign-in behind `VIBE_CLI_OIDC_ENABLED`. That is a local switch in
+  `vibe/utils/oidc_marker.py`, not a server rule: the API accepts an ID token either way,
+  which is why this route does not need the variable set.
+- The organization is required by the API, so it is discovered at sign-in and sent on every
+  call. If the lookup is refused (the token lacks `see_org_inference_usage`), set
+  `oidcOrganizationId` by hand; the sign-in still stores the session.
+- The token's claims are read for `exp`, `sub`, `email` and `nonce`, but its signature is
+  **not** verified locally: the API is the verifier, and the browser's answer already
+  arrived on a loopback port that only this process was listening on. The nonce and state
+  are compared before the session is stored.
+
+A signed-in account and a key are mutually exclusive on this route — `authMode` decides.
+The Studio route keeps its own key, always.
+
 ## Route surface
 
 | route | effect |
 | --- | --- |
 | `GET /mistral-vibe/config` | the row as the page needs it, plus `build` — no key values |
-| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `sendAffinity`, `imageMaxEdge`, `imageMaxBytesKb`, `offloadSeenImages`, `imageKeepBatches`, `maxRequestBytes`, `bypassRewrite` |
+| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `vibeUserAgent`, `sendAffinity`, `imageMaxEdge`, `imageMaxBytesKb`, `offloadSeenImages`, `imageKeepBatches`, `maxRequestBytes`, `bypassRewrite`, `authMode`, `oidcIssuer`, `oidcClientId`, `oidcAudience`, `oidcScope`, `oidcPort`, `oidcOrganizationId`, `oidcWorkspaceId` |
 | `POST /mistral-vibe/discover` | merge `GET /v1/models` into the stored list; answers `{source, added, models, persisted}` |
 | `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint and credential |
+| `GET /mistral-vibe/auth` | which mechanism is selected, and what the stored session says about itself |
+| `POST /mistral-vibe/auth/login` | start a sign-in and answer `{url}`, so the page can offer the link |
+| `POST /mistral-vibe/auth/signout` | forget the session, revoking the refresh token when the issuer can |
 
-All four answer any caller, loopback or not, and none is a token check: the page is
+All seven answer any caller, loopback or not, and none is a token check: the page is
 served by the same web server, so an exposed GUI needs no extra setup. No route returns
 credential material.
 

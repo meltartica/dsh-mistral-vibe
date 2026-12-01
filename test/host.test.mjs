@@ -7,26 +7,36 @@
  * without an API key.
  */
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import {
+  ATTRIBUTION_UA,
   Config,
   IMAGE_REQUEST_BUDGET,
   MODEL_CATALOGUE,
   MistralVibeAdapter,
+  OIDC_SESSION_REF,
   affinityHeader,
   allowanceOf,
+  authorizationUrl,
   budgetOf,
   budgetSnapshot,
   captureLimits,
   credentialBucket,
   credentialInEnv,
+  decodeJwtPayload,
   discoverModels,
   enrichFromModelsDev,
+  idTokenFresh,
   imageRequestTargetFor,
   isChatModelId,
   isMistralBaseURL,
   modelsDevFacts,
   limitSnapshot,
+  oidcConfigOf,
+  oidcRedirect,
+  oidcTenantHeaders,
+  pkcePair,
   projectOffloadedMessages,
   requiredImageOffload,
   sanitizeMessages,
@@ -39,8 +49,13 @@ import {
   stripWireFields,
   settingsServiceOf,
   vibeAttributionMetadata,
+  vibeUserAgentFor,
   writeCredential,
 } from "../lib/index.js";
+
+/** base64url, the way the PKCE pair is encoded. */
+const b64url = (buffer) =>
+  Buffer.from(buffer).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 function sse(events) {
   return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
@@ -789,6 +804,7 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
   assert.deepEqual(Object.keys(form).sort(), [
     "apiKey",
     "apiKeyEnv",
+    "authMode",
     "baseURL",
     "bypassRewrite",
     "credentialCommand",
@@ -802,9 +818,17 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
     "maxRequestBytes",
     "modelsJson",
     "offloadSeenImages",
+    "oidcAudience",
+    "oidcClientId",
+    "oidcIssuer",
+    "oidcOrganizationId",
+    "oidcPort",
+    "oidcScope",
+    "oidcWorkspaceId",
     "sendAffinity",
     "studioApiKey",
     "vibeAttribution",
+    "vibeUserAgent",
   ]);
 });
 
@@ -2368,6 +2392,156 @@ await test("a tool result whose call is gone never reaches the wire", async () =
     "the orphan result is not in the body",
   );
   assert.equal(wire.some((message) => message.role === "tool"), false, "no synthetic result survives conversion");
+});
+
+await test("a Mistral account sign-in is the CLI's own sign-in", () => {
+  // The registration, the redirect, the PKCE pair, the authorize URL and the
+  // tenant headers are the ones `mistral-vibe` v3.2.0 uses (`vibe/setup/auth/`),
+  // so a token minted here is the same kind of token the CLI mints.
+  const defaults = oidcConfigOf(undefined);
+  assert.equal(defaults.issuer, "https://auth.mistral.ai");
+  assert.equal(defaults.clientId, "829da7e7-628f-4795-829a-8cca609c76d4");
+  assert.equal(defaults.audience, "https://api.mistral.ai");
+  assert.equal(defaults.scope, "openid offline_access email profile");
+  assert.equal(oidcRedirect(defaults), "http://127.0.0.1:8766/callback");
+  assert.equal(
+    oidcConfigOf({ oidcIssuer: "https://auth.example/", oidcPort: 9000, oidcClientId: "c" }).issuer,
+    "https://auth.example",
+    "a trailing slash is removed so discovery does not double it",
+  );
+  assert.equal(oidcConfigOf({ oidcPort: 0 }).port, 8766, "a nonsense port falls back");
+  assert.equal(oidcConfigOf({ oidcPort: 70000 }).port, 8766);
+
+  // PKCE: 64 random bytes, base64url, SHA-256 challenge.
+  const fixed = Buffer.alloc(64, 7);
+  const pair = pkcePair(() => fixed);
+  assert.equal(pair.verifier, b64url(fixed));
+  assert.equal(pair.challenge, b64url(createHash("sha256").update(pair.verifier).digest()));
+  assert.match(pair.verifier, /^[A-Za-z0-9_-]+$/);
+  assert.notEqual(pkcePair().verifier, pair.verifier, "a real pair is random");
+
+  const url = new URL(
+    authorizationUrl(defaults, { authorization_endpoint: "https://auth.mistral.ai/authorize" }, {
+      state: "st",
+      nonce: "no",
+      challenge: "ch",
+    }),
+  );
+  assert.equal(url.searchParams.get("response_type"), "code");
+  assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(url.searchParams.get("code_challenge"), "ch");
+  assert.equal(url.searchParams.get("audience"), "https://api.mistral.ai");
+  assert.equal(url.searchParams.get("redirect_uri"), "http://127.0.0.1:8766/callback");
+  assert.equal(url.searchParams.get("state"), "st");
+  assert.equal(url.searchParams.get("nonce"), "no");
+
+  // The organization the API needs, and only when it is known.
+  assert.deepEqual(oidcTenantHeaders({}), {});
+  assert.deepEqual(oidcTenantHeaders({ organizationId: "org" }), { "x-external-organization-id": "org" });
+  assert.deepEqual(oidcTenantHeaders({ organizationId: "org", workspaceId: "ws" }), {
+    "x-external-organization-id": "org",
+    "x-external-workspace-id": "ws",
+  });
+
+  // An ID token is fresh while it has more than the refresh skew left.
+  const now = Date.now();
+  assert.equal(idTokenFresh({ idTokenExpiresAt: now + 5 * 60 * 1000 }, now), true);
+  assert.equal(idTokenFresh({ idTokenExpiresAt: now + 30 * 1000 }, now), false, "inside the skew");
+  assert.equal(idTokenFresh({ idTokenExpiresAt: 0 }, now), false);
+  assert.equal(idTokenFresh({}, now), false);
+
+  // The claims are read, not trusted: exp, sub and email come from the payload.
+  const claim = Buffer.from(JSON.stringify({ sub: "u1", email: "a@b.c", exp: 123 })).toString("base64url");
+  assert.deepEqual(decodeJwtPayload(`h.${claim}.s`), { sub: "u1", email: "a@b.c", exp: 123 });
+  assert.equal(decodeJwtPayload("nonsense"), undefined);
+  assert.equal(decodeJwtPayload(undefined), undefined);
+});
+
+await test("the account's ID token is the bearer, with the organization beside it", async () => {
+  // The CLI swaps its marker key for the ID token and adds the organization
+  // header at the HTTP boundary (`_oidc_runtime.oidc_headers`); the audience is
+  // the API itself, so the API verifies the token and bills the account.
+  const claims = { sub: "user-7", email: "who@example", exp: Math.floor(Date.now() / 1000) + 3600 };
+  const idToken = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+  const session = {
+    idToken,
+    accessToken: "at",
+    refreshToken: "rt",
+    idTokenExpiresAt: claims.exp * 1000,
+    subject: claims.sub,
+    email: claims.email,
+    organizationId: "org-1",
+    workspaceId: "ws-1",
+    issuer: "https://auth.mistral.ai",
+  };
+  const store = new Map([[OIDC_SESSION_REF, JSON.stringify(session)]]);
+  const credentials = { resolve: async (ref) => store.get(ref) };
+  const withCtx = (adapter) => {
+    Object.defineProperty(adapter, "ctx", {
+      value: { get: (name) => (name === "credentials" ? credentials : undefined) },
+      enumerable: false,
+    });
+    return adapter;
+  };
+
+  const seen = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), headers: init.headers ?? {} });
+    return new Response('data: {"id":"x","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  try {
+    // apiKey mode ignores the session entirely.
+    const keyed = withCtx(new MistralVibeAdapter(() => ({ apiKey: "sk-vibe", baseURL: "https://api.mistral.ai/v1" })));
+    assert.deepEqual(await keyed.authFor("mistral-vibe"), {
+      token: "sk-vibe",
+      headers: {},
+      bucket: credentialBucket("sk-vibe"),
+      oidc: false,
+    });
+
+    const signedIn = withCtx(
+      new MistralVibeAdapter(() => ({ authMode: "oidc", baseURL: "https://api.mistral.ai/v1" })),
+    );
+    const auth = await signedIn.authFor("mistral-vibe");
+    assert.equal(auth.token, idToken, "the ID token is the bearer, not the access token");
+    assert.deepEqual(auth.headers, { "x-external-organization-id": "org-1", "x-external-workspace-id": "ws-1" });
+    assert.equal(auth.oidc, true);
+    assert.equal(auth.bucket, "oidc:user-7", "the readings follow the identity, not the rotating token");
+
+    // The Studio route keeps its own credential: a sign-in covers the Vibe route
+    // only, and a Studio call must never ride the account's ID token.
+    await assert.rejects(() => signedIn.authFor("mistral-vibe-studio"), /Studio API key/);
+
+    const prepared = await signedIn.prepareCall("mistral-vibe", "mistral-large-4");
+    for await (const _chunk of prepared.stream({ ...conversation, model: "mistral-large-4" })) void _chunk;
+    const wire = seen.at(-1);
+    assert.equal(wire.headers.authorization, `Bearer ${idToken}`);
+    assert.equal(wire.headers["x-external-organization-id"], "org-1");
+    assert.equal(
+      wire.headers["user-agent"],
+      "mistral-client-python/Mistral-Vibe/3.2.0",
+      "the official client's User-Agent, not the harness one",
+    );
+
+    // No session: the turn names the one thing that fixes it.
+    store.clear();
+    await assert.rejects(
+      () => signedIn.authFor("mistral-vibe"),
+      /no session is stored/,
+      "oidc mode without a session is a missing credential",
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  // The User-Agent follows the base URL, and the setting can send the harness one.
+  assert.equal(vibeUserAgentFor({}, "https://api.mistral.ai/v1"), "mistral-client-python/Mistral-Vibe/3.2.0");
+  assert.equal(vibeUserAgentFor({}, "https://gateway.example/v1"), ATTRIBUTION_UA);
+  assert.equal(vibeUserAgentFor({ vibeUserAgent: false }, "https://api.mistral.ai/v1"), ATTRIBUTION_UA);
 });
 
 server.close();
