@@ -224,11 +224,10 @@ seedHooks({
 });
 const populated = flatten(exported.MistralVibeSection()).join(" ");
 seedHooks({});
-assert.match(populated, /API keys/, "the credentials card renders");
-assert.match(populated, /Save key/, "the chat key control renders");
-assert.match(populated, /Save Studio key/, "the account key control renders");
-assert.match(populated, /Vibe Code API key/, "the chat key is labelled with the Vibe Code name");
-assert.match(populated, /Studio API key/, "the account key is labelled with the Studio name");
+assert.match(populated, /Account/, "the account row renders");
+assert.match(populated, /Vibe Code/, "the chat key is labelled with the Vibe Code name");
+assert.match(populated, /Studio/, "the account key is labelled with the Studio name");
+assert.ok((populated.match(/\bSave\b/g) ?? []).length >= 2, "each key row carries its own save");
 // No destructive control on a secret: an empty field and Save is the only unset,
 // so a mis-click cannot wipe a working credential.
 assert.doesNotMatch(populated, /\bClear\b/, "no clear control on either key");
@@ -244,14 +243,14 @@ assert.doesNotMatch(populated, /Mistral API catalogue/, "the catalogue subtitle 
 assert.doesNotMatch(populated, /·\s*\d+\s+models/, "the route tally line is gone");
 assert.doesNotMatch(populated, /\b(hidden|not stored)\b/, "status badges are gone");
 assert.doesNotMatch(populated, /\b(Reveal|Hide)\b/, "no separate reveal button: the eye lives inside the field");
-assert.match(populated, /Fetch available models/, "the fetch control sits on the Models card");
+assert.match(populated, /Refresh/, "the fetch control sits on the Models row");
 // There is no token control: the routes answer any caller, so the page has
 // nothing to configure for an exposed deployment.
 assert.doesNotMatch(populated, /Remote access/, "the exposed-deployment card is gone");
 assert.doesNotMatch(populated, /Access token/, "the token field is gone");
 // The page names the host build it is talking to, so "applied" can be checked
 // against "loaded": a module cached in the host process answers without a build.
-assert.match(populated, /host build 1\.0\.0\+/, "the loaded host build is on the page");
+assert.match(populated, /1\.0\.0\+abc12345/, "the loaded host build is on the page");
 
 // Every row names the model and states what it can do: the ladder, the
 // modality, the context window. A discovered row whose effort list the API does
@@ -313,10 +312,8 @@ assert.ok((source.match(/fontSize: 13/g) ?? []).length >= 3, "headings, buttons 
 // Both credentials must be on the page: Mistral issues a Vibe Code key and a
 // Studio key separately, and only the Studio key can read the account.
 for (const needle of [
-  "Vibe Code API key",
-  "Studio API key",
-  "Save key",
-  "Save Studio key",
+  "Vibe Code",
+  "Studio",
 ]) {
   assert.ok(source.includes(needle), `the page must mention "${needle}"`);
 }
@@ -505,9 +502,9 @@ assert.match(source, /position: "fixed"/, "the tooltip escapes the composer's ov
 assert.match(source, /const AUTH_URL = "\/mistral-vibe\/auth"/, "the page reads the sign-in status route");
 assert.match(source, /AUTH_LOGIN_URL/, "the page starts a sign-in through the host");
 assert.match(source, /AUTH_SIGNOUT_URL/, "the page can forget a sign-in");
-assert.match(populated, /Sign-in/, "the sign-in card renders");
 assert.match(populated, /Mistral account/, "the account mechanism is offered");
-assert.match(populated, /The keys below are used/, "key mode says which credential is in play");
+assert.doesNotMatch(populated, /Opens Mistral's own sign-in page/, "the card carries no explainer");
+assert.doesNotMatch(populated, /The keys below are used/, "key mode names no credential twice");
 assert.doesNotMatch(populated, /Sign in with Mistral/, "the button is hidden while a key is in use");
 assert.doesNotMatch(populated, /signed in|Signed in/i, "a key-mode page claims no session");
 
@@ -550,7 +547,7 @@ const signedIn = flatten(exported.MistralVibeSection()).join(" ");
 seedHooks({});
 assert.match(account, /Sign in with Mistral/, "the account path offers the sign-in");
 assert.match(account, /Not signed in/, "an empty session says so");
-assert.match(account, /127\.0\.0\.1/, "the loopback callback is explained where the button is");
+assert.doesNotMatch(account, /ID token|loopback/, "the account path explains nothing the button implies");
 assert.doesNotMatch(account, /Sign out/, "nothing to sign out of yet");
 assert.match(signedIn, /Signed in as who@example/, "a stored session names its account");
 assert.match(signedIn, /Sign out/, "a stored session can be forgotten");
