@@ -33,6 +33,7 @@ import {
   credentialFromCommand,
   quotaCacheKey,
   rememberAllowance,
+  repairToolSequence,
   seenImageOffloadCount,
   trimToByteBudget,
   stripWireFields,
@@ -2282,6 +2283,53 @@ await test("already-seen images are retired while the newest batches stay", asyn
   assert.equal(settings.offloadSeenImages, false, "retiring history is opt-in");
   assert.equal(settings.imageKeepBatches, 3);
   assert.equal(settings.sendAffinity, true, "the affinity header is on unless turned off");
+});
+
+await test("a tool result whose call is gone never reaches the wire", async () => {
+  // Mistral answers 422 naming a `tool` message that follows no assistant
+  // `tool_calls` announcement. A trimmed or compacted Session is exactly how one
+  // appears, so the sequence is repaired before serialisation.
+  const calls = [
+    { id: "c1", name: "read_file", arguments: "{}" },
+    { id: "c2", name: "read_file", arguments: "{}" },
+  ];
+  const messages = [
+    { role: "user", content: [{ type: "text", text: "go" }] },
+    { role: "assistant", content: [], tool_calls: calls },
+    { role: "tool", tool_call_id: "c1", content: "one" },
+    { role: "user", content: [{ type: "text", text: "next" }] },
+    { role: "tool", tool_call_id: "c2", content: "two" },
+  ];
+  const repaired = repairToolSequence(messages);
+  assert.deepEqual(repaired.map((message) => message.role), ["user", "assistant", "tool", "user"]);
+  assert.deepEqual(
+    repaired[1].tool_calls.map((call) => call.id),
+    ["c1"],
+    "the call whose result went is stripped, so the assistant message stays valid",
+  );
+
+  // An assistant message left with neither text nor calls is dropped entirely.
+  const empty = repairToolSequence([
+    { role: "user", content: "go" },
+    { role: "assistant", content: "", tool_calls: [{ id: "c9", name: "x", arguments: "{}" }] },
+  ]);
+  assert.deepEqual(empty.map((message) => message.role), ["user"]);
+
+  // A transcript with nothing to repair keeps its identity.
+  const clean = [{ role: "user", content: "hi" }];
+  assert.equal(repairToolSequence(clean), clean);
+  assert.deepEqual(repairToolSequence([]), []);
+
+  // The stream sends the repaired shape.
+  const prepared = await adapter.prepareCall("mistral-vibe", "mistral-large-4");
+  for await (const _chunk of prepared.stream({ ...conversation, messages })) void _chunk;
+  const wire = captured.requests.at(-1).body.messages;
+  assert.equal(
+    wire.some((message) => message.role === "tool" && message.tool_call_id === "c2"),
+    false,
+    "the orphan result is not in the body",
+  );
+  assert.equal(wire.some((message) => message.role === "tool"), false, "no synthetic result survives conversion");
 });
 
 server.close();
