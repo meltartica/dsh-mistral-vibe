@@ -1006,7 +1006,11 @@ await test("a model Mistral added after this bundle is discovered, stays listed 
     const saved = restored.find((row) => row.id === "mistral-large-9");
     assert.equal(saved.name, "Mistral Large 9", "the saved display name survives a restart");
     assert.equal(saved.contextWindow, 999424, "the saved window survives a restart");
-    assert.deepEqual(saved.inputModalities, ["text", "image"], "the saved modality survives a restart");
+    assert.deepEqual(
+    saved.inputModalities,
+    ["text", "image", "pdf"],
+    "the saved modality list survives a restart, every entry of it",
+  );
     assert.equal(saved.reasoning, true);
 
     const repainted = await discoverModels(withOverrides({ apiKey: noKey }), {});
@@ -1604,6 +1608,7 @@ await test("models.dev records are read field by field, not by id guesses", asyn
   });
   assert.equal(audio.chat, true);
   assert.equal(audio.vision, false, "attachment alone does not mean image input");
+  assert.deepEqual(audio.modalities, ["text", "audio", "pdf"], "the whole list is carried, not a flag");
 
   const vision = modelsDevFacts({
     name: "Vision",
@@ -1654,9 +1659,16 @@ await test("models.dev records are read field by field, not by id guesses", asyn
     const large = rows.find((row) => row.id === "mistral-large-9");
     assert.deepEqual(large.levels, ["off", "high", "max"], "the ladder comes from models.dev");
     assert.equal(large.contextWindow, 999424);
-    assert.deepEqual(large.inputModalities, ["text", "image"]);
+    assert.deepEqual(
+      large.inputModalities,
+      ["text", "image", "pdf"],
+      "every modality models.dev lists for it reaches the picker",
+    );
     const audio = rows.find((row) => row.id === "mistral-audio-only-99");
-    assert.deepEqual(audio.inputModalities, ["text"], "the API claimed vision, the modality list denies it");
+    // The API row claimed vision; models.dev is the curated record for the
+    // provider and says this one takes text, audio and pdf. The list wins, and
+    // the row now advertises all three instead of a vision boolean.
+    assert.deepEqual(audio.inputModalities, ["text", "audio", "pdf"], "the modality list replaces the vision flag");
   } finally {
     await new Promise((resolve) => local.close(resolve));
   }

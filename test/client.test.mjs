@@ -321,7 +321,7 @@ seedHooks({
 				reasoning: true,
 				levels: ["off", "low", "high", "max"],
 			},
-			{ id: "plain", name: "Plain", contextWindow: 262144, inputModalities: ["text"] },
+			{ id: "plain", name: "Plain", contextWindow: 262144, inputModalities: ["text", "pdf"] },
 		],
 	},
 });
@@ -351,6 +351,7 @@ assert.equal(
 	"the levels are divided by hairlines instead of four separate pills",
 );
 assert.match(badgeText, /Image/, "a model that reads images says so");
+assert.match(badgeText, /PDF/, "a model that takes a document names that too");
 assert.match(badgeText, /\bText\b/, "a text-only model says that instead");
 assert.doesNotMatch(badgeText, /text \+ image/, "the old prose form is gone");
 
@@ -371,7 +372,8 @@ assert.match(
 	"a pill carries a surface, so it reads as a chip on any theme",
 );
 const glyphs = badgeNodes.filter((node) => node.type === "svg" && node.props?.width === 12);
-assert.equal(glyphs.length, 4, "each row draws a modality glyph and a window glyph at 12px");
+// The modalities are words now, so the only 12px glyph left is the window's.
+assert.equal(glyphs.length, 2, "each row keeps its window glyph at 12px");
 
 // Type sizes: the field, the card headings and the buttons all render at 13px,
 // so a text input is never smaller than the heading above it.
@@ -644,7 +646,8 @@ assert.match(advanced, /User agent/, "the user agent is a choice, not a checkbox
 assert.match(advanced, /Vibe 3\.2\.0/, "the picker lists the official client's strings");
 assert.match(advanced, /DeepSeek Harness/, "and this harness's own string");
 assert.doesNotMatch(advanced, /Edge px/, "the edge width is derived, so it has no knob");
-assert.match(advanced, /Keep/, "the retention count is still editable");
+assert.match(advanced, /keep the newest/, "the retention count says what it keeps");
+assert.match(advanced, /message batches/, "and what it counts");
 assert.match(advanced, /Base URL/, "the endpoint lives here, not in a panel of its own");
 assert.equal(
 	clientSource.split('"Base URL"').length - 1,
