@@ -146,7 +146,7 @@ assert.match(clientSource, /viewBox: "0 0 24 24"/, "the mark uses the lobehub ar
 assert.match(clientSource, /fill: "currentColor"/, "the mark paints with currentColor");
 assert.match(clientSource, /h\(MistralVibeMark, \{ size: 18 \}\)/, "the page header shows the mark");
 assert.doesNotMatch(clientSource, /linearGradient/, "the improvised gradient tile is gone");
-assert.match(clientSource, /flexShrink: 0/, "a panel never shrinks below its content inside the scrolling column");
+assert.match(clientSource, /flex-shrink:0/, "a panel never shrinks below its content inside the scrolling column");
 assert.match(clientSource, /minHeight: 0,\n\t+overflowY: "auto"/, "the column scrolls instead of clipping");
 assert.equal(mark.props.viewBox, "0 0 24 24", "the rendered glyph is in the artboard the artwork was drawn on");
 
@@ -383,23 +383,23 @@ assert.match(source, /Mark === undefined \? null : h\(Mark, \{ key: "mark" \}\)/
 
 // The primary button wears the shell's button pair. The brand alias resolves to
 // a near-white fill in the dark theme, so a hardcoded white label made the
-// Sign in button a blank white block.
-assert.match(
-	source,
-	/background: "var\(--dsw-alias-button-primary-fill\)"/,
-	"the primary fill comes from the button token",
-);
-assert.match(
-	source,
-	/color: "var\(--dsw-alias-label-primary-foreground\)"/,
-	"and its label flips with the fill",
+// Sign in button a blank white block; both halves of the pair come from the
+// shell's own stylesheet now.
+assert.ok(
+	clientSource.includes(
+		".mv-primary{background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground)}",
+	),
+	"the primary fill and its label come from the button tokens",
 );
 assert.doesNotMatch(source, /brand-primary, #4d6bfe/, "no foreign brand blue is left");
 
-// Type sizes: the field, the card headings and the buttons all render at 13px,
-// so a text input is never smaller than the heading above it.
-assert.match(source, /fontSize: 13,\n\t\t\tlineHeight: "20px"/, "the field style pins the 13px body size");
-assert.ok((source.match(/fontSize: 13/g) ?? []).length >= 3, "headings, buttons and fields share one size step");
+// Type sizes come from the shell's own recipe: a 14px field with a 22px line,
+// and 12px row labels, so a field is never smaller than the label beside it.
+assert.ok(
+	clientSource.includes("font-size:14px;line-height:22px"),
+	"the field is the settings page's 14px field",
+);
+assert.match(source, /fontSize: 12,\n\t+fontWeight: 500,\n\t+lineHeight: "18px"/, "a row label is the settings page's label");
 
 
 // Both credentials must be on the page: Mistral issues a Vibe Code key and a
@@ -667,8 +667,12 @@ assert.match(advanced, /User agent/, "the user agent is a choice, not a checkbox
 assert.match(advanced, /Vibe 3\.2\.0/, "the picker lists the official client's strings");
 assert.match(advanced, /DeepSeek Harness/, "and this harness's own string");
 assert.doesNotMatch(advanced, /Edge px/, "the edge width is derived, so it has no knob");
-assert.match(advanced, /keep the newest/, "the retention count says what it keeps");
-assert.match(advanced, /message batches/, "and what it counts");
+assert.match(advanced, /Images/, "the image budget keeps a short label");
+assert.match(advanced, /KB max/, "and every word it does keep says something");
+assert.match(advanced, /keep last/, "the retention count says what it keeps");
+assert.match(advanced, /batches/, "and what it counts");
+assert.doesNotMatch(advanced, /KB per image/, "the old sentence is gone");
+assert.doesNotMatch(advanced, /message batches/, "so is the old wording");
 assert.match(advanced, /Base URL/, "the endpoint lives here, not in a panel of its own");
 assert.equal(
 	clientSource.split('"Base URL"').length - 1,
@@ -680,6 +684,35 @@ assert.ok(
 	"and it sits above the user agent",
 );
 assert.match(source, /state\.userAgents/, "the picker renders the list the host offers");
+
+// The fields and buttons are the settings page's own, not a local invention:
+// one injected stylesheet holds the declarations an inline style cannot express.
+const shellCss = clientSource.slice(
+	clientSource.indexOf("const SHELL_CSS = ["),
+	clientSource.indexOf('].join("");', clientSource.indexOf("const SHELL_CSS = [")),
+);
+assert.ok(shellCss.length > 0, "the shell's field recipe is present");
+for (const declaration of [
+	"border:.5px solid var(--dsw-alias-border-l4)",
+	"border-radius:var(--dsw-radius-md)",
+	"height:32px",
+	"background:var(--dsw-alias-bg-layer-1)",
+	"font-size:14px",
+	".mv-field:focus",
+	".mv-field::placeholder",
+	".mv-button{",
+	"height:36px",
+	"border:.5px solid var(--dsw-alias-settings-card-stroke)",
+]) {
+	assert.ok(shellCss.includes(declaration), `the field recipe carries ${declaration}`);
+}
+assert.match(clientSource, /function ensureShellStyles\(\)/, "the recipe is injected once");
+assert.match(clientSource, /document\.getElementById\("dsh-mistral-vibe-shell"\)/, "and only once");
+assert.match(source, /className: FIELD_CLASS/, "every text field is that field");
+assert.match(source, /className: CARD_CLASS/, "every panel is that card");
+assert.match(source, /className: BUTTON_CLASS/, "every quiet button is that button");
+assert.match(source, /className: PRIMARY_CLASS/, "and the sign-in button is the primary one");
+assert.doesNotMatch(source, /border: "1px solid var\(--dsw-alias-border-l1\)"/, "no field hand-rolls its border");
 
 // A workspace picker only exists when the account has more than one: a single
 // workspace needs no decision, and the organization follows the choice.
