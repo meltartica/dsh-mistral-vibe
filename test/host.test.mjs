@@ -48,6 +48,7 @@ import {
   trimToByteBudget,
   stripWireFields,
   settingsServiceOf,
+  signInExpired,
   vibeAttributionMetadata,
   vibeUserAgentFor,
   writeCredential,
@@ -2544,6 +2545,21 @@ await test("the account's ID token is the bearer, with the organization beside i
   assert.equal(vibeUserAgentFor({ vibeUserAgent: false }, "https://api.mistral.ai/v1"), ATTRIBUTION_UA);
 });
 
+
+await test("an abandoned sign-in gives the callback port back", async () => {
+  // A started attempt holds 127.0.0.1:8766, the port the official CLI also
+  // wants. Nothing closes it if the user simply walks away, so the rule has to
+  // expire the attempt rather than wait for the next one.
+  const now = 1_700_000_000_000;
+  assert.equal(signInExpired(now - 60_000, now), false);
+  assert.equal(signInExpired(now - 9 * 60_000, now), false);
+  assert.equal(signInExpired(now - 11 * 60_000, now), true);
+  assert.equal(signInExpired(now, now), false);
+  // No attempt at all counts as expired, so the status route never reports a
+  // sign-in that cannot arrive.
+  assert.equal(signInExpired(0, now), true);
+  assert.equal(signInExpired(undefined, now), true);
+});
+
 server.close();
 console.log(results.join("\n"));
-
