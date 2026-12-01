@@ -184,6 +184,22 @@ const server = createServer((request, response) => {
       response.end(JSON.stringify({ message: "Unauthorized" }));
       return;
     }
+    if (new URL(request.url, "http://localhost").pathname.startsWith("/v1/lane")) {
+      // What a lane in front of Mistral answers when it refuses the call itself:
+      // the body is not Mistral's error shape and names its own code.
+      response.writeHead(422, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          bili_final: true,
+          error: {
+            type: "server_error",
+            code: "dsh_compaction_refused",
+            message: "dsh native compaction call refused by billion-context: bili owns compression on this lane.",
+          },
+        }),
+      );
+      return;
+    }
     if (new URL(request.url, "http://localhost").pathname.startsWith("/v1/blocked")) {
       // The shape Mistral answers with when an allowance is spent, verbatim.
       response.writeHead(402, { "content-type": "application/json" });
@@ -1222,6 +1238,28 @@ await test("a spent allowance names the bucket that ran out", async () => {
     },
   );
   rememberAllowance(undefined);
+});
+
+await test("a refusal from a lane in front of Mistral is not blamed on Mistral", async () => {
+  const adapter = new MistralVibeAdapter(() => ({ apiKey: "lane-key", baseURL: `${baseURL}/lane` }));
+  const prepared = await adapter.prepareCall("mistral-vibe", "mistral-large-4");
+  await assert.rejects(
+    async () => {
+      for await (const chunk of prepared.stream({
+        ...conversation,
+        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      })) {
+        void chunk;
+      }
+    },
+    (error) => {
+      assert.equal(error.code, "UPSTREAM_REFUSED", "the failure names the lane, not the provider");
+      assert.match(error.message, /dsh_compaction_refused/, "the lane's own code survives");
+      assert.match(error.message, /bili owns compression/, "and so does its sentence");
+      assert.doesNotMatch(error.message, /Mistral rejected the request/, "Mistral is not blamed for it");
+      return true;
+    },
+  );
 });
 
 await test("a credential command decides what this route authenticates as", async () => {
