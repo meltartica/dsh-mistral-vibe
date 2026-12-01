@@ -21,6 +21,7 @@ import {
   discoverModels,
   enrichFromModelsDev,
   isChatModelId,
+  isMistralBaseURL,
   modelsDevFacts,
   limitSnapshot,
   sanitizeMessages,
@@ -30,6 +31,7 @@ import {
   trimToByteBudget,
   stripWireFields,
   settingsServiceOf,
+  vibeAttributionMetadata,
   writeCredential,
 } from "../lib/index.js";
 
@@ -378,6 +380,11 @@ await test("wire request carries reasoning_effort, tools and attribution", async
     "You are a careful assistant.\n\nExtra system note.",
   );
   assert.equal(request.body.parallel_tool_calls, true, "Vibe sends this with every tool set");
+  assert.equal(
+    request.body.metadata,
+    undefined,
+    "a non-Mistral base URL never sees the billing field",
+  );
   const assistant = request.body.messages.find((message) => message.role === "assistant");
   assert.deepEqual(
     assistant.content,
@@ -769,6 +776,7 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
     "maxRequestBytes",
     "modelsJson",
     "studioApiKey",
+    "vibeAttribution",
   ]);
 });
 
@@ -1915,33 +1923,94 @@ await test("one cached reading belongs to one endpoint and one credential", asyn
   assert.equal(quotaCacheKey(undefined, undefined), "\u00000:", "a missing endpoint and key still key something");
 });
 
-await test("the allowance a call debits follows the credential source", async () => {
-  // Since December 2026 a third-party harness debits the API allowance. The one way
-  // back onto the Vibe allowance is a credential command minting a Vibe session
-  // token, so that setting decides which bucket the pill puts first.
-  assert.equal(allowanceOf(undefined), "api", "no settings is the pasted-key case");
-  assert.equal(allowanceOf({ apiKey: "sk-vibe" }), "api");
-  assert.equal(allowanceOf({ credentialCommand: "" }), "api", "an empty command changes nothing");
-  assert.equal(allowanceOf({ credentialCommand: "   " }), "api", "whitespace is not a command");
-  assert.equal(allowanceOf({ credentialCommand: "vibe auth print-token" }), "vibe");
-  assert.equal(allowanceOf({ apiKey: "sk-vibe", credentialCommand: "op read x" }), "vibe", "the command wins");
+await test("the allowance a call debits follows metadata.call_source", async () => {
+  // Measured against a live account on 2026-12-01, one variable per probe: a
+  // completion with no metadata moved api_budget and left vibe_budget alone; the
+  // same completion carrying call_source: "vibe_code" moved vibe_budget instead.
+  // So the setting, not the credential, decides the bucket.
+  assert.equal(allowanceOf(undefined), "vibe", "the field is on by default");
+  assert.equal(allowanceOf({ apiKey: "sk-vibe" }), "vibe");
+  assert.equal(allowanceOf({ vibeAttribution: true }), "vibe");
+  assert.equal(allowanceOf({ vibeAttribution: false }), "api", "turning it off asks for the API allowance");
 
-  // The heuristic is a guess, and on 2026-11-30 it was wrong: a pasted key still
-  // debited the Vibe allowance for every model. A refusal names the bucket, and
-  // that answer outranks the guess until it goes stale.
+  // A refusal names the bucket that actually ran out, which outranks the setting
+  // while it is fresh: a proxy that strips the body member would spend the API
+  // allowance even with attribution on.
+  rememberAllowance("api");
+  assert.equal(allowanceOf(undefined), "api", "an observed refusal outranks the setting");
+
+  // …but only while the configuration that produced it is still in force.
   rememberAllowance("vibe");
-  assert.equal(allowanceOf(undefined), "vibe", "an observed refusal outranks the guess");
-  assert.equal(allowanceOf({ credentialCommand: "" }), "vibe", "…whatever the credential looks like");
+  assert.equal(allowanceOf(undefined), "vibe", "the observation wins while it is fresh");
+  assert.equal(
+    allowanceOf({ vibeAttribution: false }),
+    "api",
+    "flipping the setting discards an observation made under the old one",
+  );
 
   const realNow = Date.now;
   try {
     Date.now = () => realNow() + 7 * 60 * 60 * 1000;
-    assert.equal(allowanceOf(undefined), "api", "after six hours the guess is back");
+    assert.equal(allowanceOf(undefined), "vibe", "after six hours the setting decides again");
   } finally {
     Date.now = realNow;
   }
   rememberAllowance(undefined);
-  assert.equal(allowanceOf(undefined), "api", "a cleared observation restores the guess");
+  assert.equal(allowanceOf(undefined), "vibe", "a cleared observation restores the setting");
+});
+
+await test("the body names the Vibe caller so the Vibe allowance is the one charged", async () => {
+  assert.deepEqual(vibeAttributionMetadata({ baseURL: "https://api.mistral.ai/v1" }), {
+    call_source: "vibe_code",
+  });
+  assert.deepEqual(vibeAttributionMetadata({}), { call_source: "vibe_code" }, "the default base URL is Mistral's");
+  assert.equal(
+    vibeAttributionMetadata({ baseURL: "https://api.mistral.ai/v1", vibeAttribution: false }),
+    undefined,
+    "the setting turns it off",
+  );
+  assert.equal(
+    vibeAttributionMetadata({ baseURL: "https://gateway.example/v1" }),
+    undefined,
+    "never sent to a third-party base URL",
+  );
+  assert.equal(isMistralBaseURL("https://api.mistral.ai/v1"), true);
+  assert.equal(isMistralBaseURL("https://mistral.ai/v1"), true);
+  assert.equal(isMistralBaseURL("https://api.mistral.ai.evil.test/v1"), false, "a lookalike host is not Mistral");
+  assert.equal(isMistralBaseURL("not a url"), false);
+
+  // And it reaches the wire on a Mistral base URL, with the field absent when off.
+  const seen = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), body: JSON.parse(init.body) });
+    return new Response(
+      'data: {"id":"x","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+  };
+  try {
+    const on = new MistralVibeAdapter(() => ({ apiKey: "sk-vibe", baseURL: "https://api.mistral.ai/v1" }));
+    const first = await on.prepareCall("mistral-vibe", "mistral-large-4");
+    for await (const _chunk of first.stream({ ...conversation, model: "mistral-large-4" })) {
+      // drain
+    }
+    assert.equal(seen.at(-1).url, "https://api.mistral.ai/v1/chat/completions");
+    assert.equal(seen.at(-1).body.metadata.call_source, "vibe_code");
+
+    const off = new MistralVibeAdapter(() => ({
+      apiKey: "sk-vibe",
+      baseURL: "https://api.mistral.ai/v1",
+      vibeAttribution: false,
+    }));
+    const second = await off.prepareCall("mistral-vibe", "mistral-large-4");
+    for await (const _chunk of second.stream({ ...conversation, model: "mistral-large-4" })) {
+      // drain
+    }
+    assert.equal(seen.at(-1).body.metadata, undefined, "turning it off sends no metadata at all");
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 await test("a key never lands in the profile when the credential store refuses it", async () => {

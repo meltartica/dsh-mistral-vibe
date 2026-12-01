@@ -67,6 +67,7 @@ Settings → **Mistral Vibe** owns every field. The same row is editable in
 | `studioApiKey` | — | Studio key: authenticates the second route and reads the budget |
 | `apiKeyEnv` | `MISTRAL_API_KEY` | credential-store name consulted when the row is empty |
 | `credentialCommand` | `""` | shell command whose first output line is the bearer to send, re-read once a minute |
+| `vibeAttribution` | `true` | send `metadata.call_source: "vibe_code"` so a completion draws on the Vibe allowance instead of the API one; only sent to Mistral's own hosts |
 | `disabledModels` | `[]` | ids hidden from the picker, still listed on the page |
 | `modelsJson` | `""` | the stored model list, written by **Fetch available models** |
 | `maxRequestBytes` | `2500000` | largest body sent; older turns are dropped to fit, because the gateway answers `503` near 5 MB |
@@ -82,7 +83,7 @@ a key is never written into `cordis.patch.yml` as a fallback.
 | route | effect |
 | --- | --- |
 | `GET /mistral-vibe/config` | the row as the page needs it, plus `build` — no key values |
-| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `maxRequestBytes`, `bypassRewrite` |
+| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `maxRequestBytes`, `bypassRewrite` |
 | `POST /mistral-vibe/discover` | merge `GET /v1/models` into the stored list; answers `{source, added, models, persisted}` |
 | `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint and credential |
 
@@ -118,55 +119,49 @@ dropping the result.
 
 ## Allowances and the credential
 
-Mistral draws Vibe usage and API usage from two allowances, and from December 2026 a call
-made by a third-party harness counts against the API one. Two facts decide what a caller
-can do about it, both checked against the live API:
+Mistral keeps two monthly allowances on one account — Vibe Code and Studio/API — and decides
+which one a completion draws on from **one body field**, `metadata.call_source`. The official
+Vibe CLI sends `"vibe_code"` on every completion; a request without it is charged to the API
+allowance even on a plan that pays for Vibe. This route sends the same field by default
+(`vibeAttribution`, only to Mistral's own hosts), which is what keeps a turn on the Vibe
+allowance.
 
-| question | answer |
-| --- | --- |
-| is it the model id? | no — `mistral-vibe-cli-*` are aliases of ordinary models, and every sibling row reports the same `billing_model_name` |
-| is it the host? | no — Vibe's own default is `https://api.mistral.ai/v1`, the endpoint this route calls |
+Measured on 2026-12-01 against a live account, one variable per probe:
 
-Since 2026-12-01 this is measurable rather than argued. A single call from this route left
-`vibe_budget` at 7.908555618666667% and moved `api_budget` from 91.63154117333333% to
-91.63159017333334%, on an account whose $150 Vibe allowance had just reset for the month.
-The Vibe allowance is real and untouched; this route simply cannot reach it any more, and
-no header, alias or key swap changes that — only a Mistral client, or an account whose API
-allowance has room.
+| request | `vibe_budget` | `api_budget` |
+| --- | --- | --- |
+| no `metadata` | 7.908555618666667% → unchanged | 95.89572817333334% → 95.89576117333333% |
+| `metadata.call_source: "vibe_code"` | 7.908555618666667% → 7.908558118666667% | unchanged |
 
-What remains is the credential: Vibe's harness never resolves a key itself, its host hands
-it a minted session token. So the lever is which bearer goes out, and `credentialCommand`
-is that lever:
+The model, the stream flag, the headers and the User-Agent were varied the same way and never
+moved the charge. So there is no header to spoof and no key to swap: the body names the
+caller, and that is the whole mechanism. An empty `call_source` is a 422, which is why the
+field is sent with the CLI's own value and never to a base URL that is not Mistral's.
+
+The pill names the bucket the setting asks for: Vibe with attribution on (the default), API
+with `vibeAttribution: false`, and — once Mistral has refused a call — whichever bucket that
+refusal named, until the setting changes or six hours pass. Composer occupants are handed no
+props, so it cannot see which provider the model picker is on. Both buckets and the reset date
+are under the cursor.
+
+**A spent allowance still falls back.** Measured on 2026-11-30 with both keys on one EDU
+account: the key in the row answered `402 billing_vibe_budget_exhausted` for every model,
+while a Studio key answered `200` and moved `api_budget`. Same account, same endpoint, same
+body. So a 402 on the Vibe route retries once on the Studio key (before anything is streamed,
+so the retry cannot duplicate output), and the pill follows the bucket that served.
+
+**The credential still matters for a different reason.** Vibe's own harness never resolves a
+key: its host hands it a minted, expiring token. `credentialCommand` is how one reaches this
+route if you have one:
 
 ```yaml
 # cordis.patch.yml, in the llm-mistral-vibe row
 credentialCommand: vibe auth print-token      # whatever prints a usable bearer
 ```
 
-The first non-empty line of stdout is used, cached for 60 s, and ignored when it cannot be
-an HTTP header value. If the command fails, the stored key is used, so a bad command
-degrades instead of breaking the turn.
-
-The pill therefore names the bucket the credential implies: API after a pasted key, Vibe
-while a `credentialCommand` is set, and — once Mistral has refused a call — whichever
-bucket that refusal named. Composer occupants are handed no props, so it cannot see which
-provider the model picker is on. Both buckets and the reset date are under the cursor.
-Measuring a switch means comparing the two meters in the Mistral console; no API answers
-that.
-
-**The one working switch is the credential.** Measured on 2026-11-30 with both keys on the
-same EDU account: the key in the row answered `402 billing_vibe_budget_exhausted` for
-every model, while a Studio key answered `200` and moved `api_budget` from 0% to 0.000061%.
-Same account, same endpoint, same body — the bucket follows the key, not the request. So a
-spent Vibe allowance retries once on the Studio key (before anything is streamed, so the
-retry cannot duplicate output), and the pill follows the bucket that served.
-
-Ranked ways to keep Vibe-allowance usage: drive `mistral-vibe` itself and expose it as a
-local route (the traffic is genuinely the product's); send a Vibe session credential
-through `credentialCommand` (cheapest, but the token expires); rotate keys across paid
-seats (an account that looks like a pool gets enforced against). If neither allowance was
-ever exhausted, none of this matters: the change moves which counter a call debits, not
-the size of the allowance.
+The first non-empty line of stdout is used, cached for 60 s, and ignored when it cannot be an
+HTTP header value. If the command fails, the stored key is used, so a bad command degrades
+instead of breaking the turn.
 
 ## Development
 
