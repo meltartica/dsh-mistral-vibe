@@ -161,7 +161,12 @@ The Studio route keeps its own key, always.
 | `POST /mistral-vibe/auth/login` | start a sign-in and answer `{url, redirectUri, opened}`, so the page knows whether a tab opened |
 | `POST /mistral-vibe/auth/signout` | forget the session, revoking the refresh token when the issuer can |
 
-All seven answer any caller, loopback or not, and none is a token check: the page is
+Every route answers DSH's admission first: `ctx.connection.requestRejection(request)` decides the
+Host/Origin allow-list and the browser session, so a request the rest of the Host would refuse is
+refused here too, with Connection's own status. A composition with no Connection service serves a
+loopback peer and nothing else. The manifest says so — `engines.dsh: >= 0.2.2-0`.
+
+All seven answer any caller that admission lets through, and none is a token check: the page is
 served by the same web server, so an exposed GUI needs no extra setup. No route returns
 credential material.
 

@@ -45,7 +45,10 @@ import {
   projectOffloadedMessages,
   requiredImageOffload,
   sanitizeMessages,
+  admissionVerdict,
   authorizeProblem,
+  connectionServiceOf,
+  isLoopbackPeer,
   credentialFromCommand,
   quotaCacheKey,
   rememberAllowance,
@@ -2740,6 +2743,59 @@ await test("a refused authorize URL is read before a tab is opened", async () =>
     }),
     "",
   );
+});
+
+await test("a route asks DSH for admission before it answers", async () => {
+  // Connection owns the Host/Origin allow-list and the browser session. A route
+  // that answers without asking it is a route any page can read.
+  const asked = [];
+  const connection = {
+    requestRejection(request) {
+      asked.push(request.headers.host);
+      return request.headers.host === "evil.example" ? 403 : undefined;
+    },
+  };
+  assert.equal(admissionVerdict(connection, { headers: { host: "127.0.0.1:59093" } }), undefined);
+  assert.equal(admissionVerdict(connection, { headers: { host: "evil.example" } }), 403);
+  assert.deepEqual(asked, ["127.0.0.1:59093", "evil.example"], "every request is put to Connection");
+
+  // A 401 is the browser-session answer and must survive as itself.
+  assert.equal(admissionVerdict({ requestRejection: () => 401 }, { headers: {} }), 401);
+
+  // No Connection service at all: a headless composition. Only this machine is
+  // served; anything else is refused instead of exposed.
+  assert.equal(admissionVerdict(undefined, { socket: { remoteAddress: "127.0.0.1" } }), undefined);
+  assert.equal(admissionVerdict(undefined, { socket: { remoteAddress: "::ffff:127.0.0.1" } }), undefined);
+  assert.equal(admissionVerdict(undefined, { socket: { remoteAddress: "::1" } }), undefined);
+  assert.equal(admissionVerdict(undefined, { socket: { remoteAddress: "10.1.2.3" } }), 403);
+  assert.equal(admissionVerdict(undefined, {}), 403, "an unknown peer is not loopback");
+
+  for (const address of ["127.0.0.1", "127.5.5.5", "::1", "::ffff:127.0.0.1"]) {
+    assert.equal(isLoopbackPeer(address), true, address);
+  }
+  for (const address of ["10.0.0.1", "0.0.0.0", "::", "", undefined]) {
+    assert.equal(isLoopbackPeer(address), false, String(address));
+  }
+
+  // The service is read through ctx.get, which needs no inject declaration.
+  const provided = { requestRejection: () => undefined };
+  assert.equal(connectionServiceOf({ get: (name) => (name === "connection" ? provided : undefined) }), provided);
+  assert.equal(connectionServiceOf({ get: () => undefined }), undefined);
+  assert.equal(connectionServiceOf({ get() { throw new Error("no context"); } }), undefined);
+  assert.equal(connectionServiceOf(undefined), undefined);
+
+  // Every registered route goes through the one guard, and the guard answers
+  // before the handler runs.
+  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+  const host = read("lib/index.js");
+  assert.equal((host.match(/handler: route\(/g) ?? []).length, 7, "all seven routes are guarded");
+  assert.match(host, /if \(!admitted\(request, response\)\) return;/, "the guard runs before the handler");
+  assert.match(host, /admissionVerdict\(connectionServiceOf\(ctx\), request\)/, "the verdict is DSH's own");
+
+  // A manifest floor, so a host without the admission API refuses the plugin
+  // instead of loading a route it cannot guard.
+  const manifest = JSON.parse(read("package.json"));
+  assert.equal(manifest.engines.dsh, ">=0.2.2-0", "the plugin states which dsh it needs");
 });
 
 await test("a connection that never opened is retried, and a refusal is not", async () => {

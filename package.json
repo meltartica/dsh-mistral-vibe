@@ -1,7 +1,7 @@
 {
   "name": "dsh-mistral-vibe",
   "displayName": "Mistral Vibe",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "Mistral Vibe in DeepSeek Harness: a self-contained Mistral La Plateforme provider with the current Vibe model catalogue, per-model thinking levels mapped to reasoning_effort, streaming reasoning blocks, and a settings page that stores the whole model list.",
   "type": "module",
   "license": "MIT",
@@ -26,7 +26,8 @@
     "reasoning-effort"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": ">=0.2.2-0"
   },
   "main": "lib/index.js",
   "icon": "icon.svg",
