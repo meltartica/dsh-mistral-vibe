@@ -304,6 +304,16 @@ restart DeepSeek Harness to pick the file up.
 
 ## Notes / limitations
 
+- **A dropped connection is retried; a refusal is not.** Node reports every socket
+  problem as `TypeError: fetch failed` with the real code on `cause`, so the route reads
+  the cause: `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `UND_ERR_SOCKET` and friends re-send
+  the **identical** body up to four times with 400 ms → 1.2 s → 3 s between, and give up
+  with the code named. A DNS miss (`ENOTFOUND`), a certificate error, an abort, or any
+  answer from the API — `4xx`, `402`, `422` — is never re-sent, because re-sending an
+  answer cannot improve it. Nothing has streamed at that point, so a retry cannot
+  duplicate a chunk. Connecting and headers are capped at 45 s per attempt; a long
+  generation is not, and `unref()`ed timers mean a waiting retry never keeps the host
+  alive.
 - **The allowance is readable, the spend is derived.** `GET /v1/billing/budget` answers
   `usage_percentage` and `initial_budget` per bucket; the spent figure is computed from
   those, because the endpoint has no amount field. It needs the key's

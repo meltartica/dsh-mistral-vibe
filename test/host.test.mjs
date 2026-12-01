@@ -10,6 +10,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import {
+  mistralFailure,
   ATTRIBUTION_UA,
   Config,
   IMAGE_REQUEST_BUDGET,
@@ -30,7 +31,9 @@ import {
   idTokenFresh,
   imageRequestTargetFor,
   isChatModelId,
+  fetchWithRetry,
   isMistralBaseURL,
+  isTransientTransport,
   modelsDevFacts,
   limitSnapshot,
   oidcConfigOf,
@@ -45,6 +48,7 @@ import {
   rememberAllowance,
   repairToolSequence,
   seenImageOffloadCount,
+  transportCode,
   trimToByteBudget,
   stripWireFields,
   settingsServiceOf,
@@ -2604,6 +2608,88 @@ await test("a second sign-in click reuses the attempt that is still open", async
   // Nothing started yet.
   assert.equal(signInReusable({ ...live, url: undefined }, config, now), false);
   assert.equal(signInReusable(undefined, config, now), false);
+});
+
+await test("a connection that never opened is retried, and a refusal is not", async () => {
+  // "fetch failed" is Node's blanket word for every socket problem, with the
+  // real code on `cause`. Re-sending is only honest for the accidents.
+  const failed = (code) => Object.assign(new TypeError("fetch failed"), { cause: { code } });
+  for (const code of ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN", "UND_ERR_SOCKET"]) {
+    assert.equal(isTransientTransport(failed(code)), true, code);
+  }
+  assert.equal(isTransientTransport(failed("ENOTFOUND")), false);
+  assert.equal(isTransientTransport(failed("CERT_HAS_EXPIRED")), false);
+  // A classified failure is an answer from the API, never a retry.
+  assert.equal(isTransientTransport(mistralFailure("Mistral Vibe: spent", "QUOTA_EXCEEDED")), false);
+  assert.equal(isTransientTransport(new Error("something else")), false);
+  // An abort is the caller's decision.
+  const abort = new AbortController();
+  abort.abort();
+  assert.equal(isTransientTransport(failed("ECONNRESET"), abort.signal), false);
+  assert.equal(transportCode(failed("ECONNRESET")), "ECONNRESET");
+  assert.equal(transportCode(new Error("plain")), "");
+});
+
+await test("the same request is re-sent after a dropped connection", async () => {
+  const original = globalThis.fetch;
+  const sent = [];
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    calls += 1;
+    sent.push(init.body);
+    if (calls < 3) {
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+    }
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'));
+          controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+  };
+  try {
+    const retrying = new MistralVibeAdapter(() => ({
+      apiKey: "mstrl_key",
+      baseURL: "https://api.mistral.ai/v1",
+    }));
+    const chunks = [];
+    for await (const chunk of retrying.stream({
+      model: "mistral-small-2603",
+      messages: [{ role: "user", content: "hi" }],
+    })) {
+      if (chunk.type === "text-delta") chunks.push(chunk.text);
+    }
+    assert.equal(calls, 3);
+    assert.equal(chunks.join(""), "ok");
+    // The body is byte-identical on every attempt: the retry is a re-send, not a
+    // fresh turn.
+    assert.equal(new Set(sent).size, 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+
+  // A socket that never answers is not an answer either, and the caller is told
+  // how many attempts it took.
+  let dead = 0;
+  globalThis.fetch = async (_url, _init) => {
+    dead += 1;
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT" } });
+  };
+  try {
+    await assert.rejects(
+      () => fetchWithRetry("https://api.mistral.ai/v1/chat/completions", { method: "POST" }, { backoffMs: [1] }),
+      (error) => transportCode(error) === "ETIMEDOUT",
+    );
+    // Four attempts, then the last error is handed back untouched: the caller
+    // decides how to phrase it.
+    assert.equal(dead, 4);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 server.close();
