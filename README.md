@@ -127,6 +127,13 @@ can do about it, both checked against the live API:
 | is it the model id? | no — `mistral-vibe-cli-*` are aliases of ordinary models, and every sibling row reports the same `billing_model_name` |
 | is it the host? | no — Vibe's own default is `https://api.mistral.ai/v1`, the endpoint this route calls |
 
+Since 2026-12-01 this is measurable rather than argued. A single call from this route left
+`vibe_budget` at 7.908555618666667% and moved `api_budget` from 91.63154117333333% to
+91.63159017333334%, on an account whose $150 Vibe allowance had just reset for the month.
+The Vibe allowance is real and untouched; this route simply cannot reach it any more, and
+no header, alias or key swap changes that — only a Mistral client, or an account whose API
+allowance has room.
+
 What remains is the credential: Vibe's harness never resolves a key itself, its host hands
 it a minted session token. So the lever is which bearer goes out, and `credentialCommand`
 is that lever:
