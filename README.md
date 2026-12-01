@@ -132,6 +132,14 @@ Three consequences worth knowing:
   row stays hidden. If the lookup itself is refused (the token lacks
   `see_org_inference_usage`), set `oidcOrganizationId` by hand; the sign-in still stores the
   session.
+- The host opens exactly one tab and the page opens none: two tabs on one state token is a
+  failed sign-in. Before opening anything, the authorize URL is fetched once, so a revoked
+  registration arrives as the service's own words in the page's alert instead of a dead tab
+  reading `invalid_client`. While a sign-in is in flight the page asks the status route every
+  two seconds and flips to the account on its own.
+- The refresh token is what makes the sign-in persist. Opening the page the next day renews the
+  ID token from the stored refresh token, and only a renewal that the issuer refuses marks the
+  session expired.
 - The token's claims are read for `exp`, `sub`, `email` and `nonce`, but its signature is
   **not** verified locally: the API is the verifier, and the browser's answer already
   arrived on a loopback port that only this process was listening on. The nonce and state
@@ -150,7 +158,7 @@ The Studio route keeps its own key, always.
 | `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint and credential |
 | `GET /mistral-vibe/user-agents` | the User-Agent choices and when the release list was last checked; `POST` forces a check |
 | `GET /mistral-vibe/auth` | which mechanism is selected, and what the stored session says about itself |
-| `POST /mistral-vibe/auth/login` | start a sign-in and answer `{url}`, so the page can offer the link |
+| `POST /mistral-vibe/auth/login` | start a sign-in and answer `{url, redirectUri, opened}`, so the page knows whether a tab opened |
 | `POST /mistral-vibe/auth/signout` | forget the session, revoking the refresh token when the issuer can |
 
 All seven answer any caller, loopback or not, and none is a token check: the page is

@@ -45,6 +45,7 @@ import {
   projectOffloadedMessages,
   requiredImageOffload,
   sanitizeMessages,
+  authorizeProblem,
   credentialFromCommand,
   quotaCacheKey,
   rememberAllowance,
@@ -2710,6 +2711,35 @@ await test("a second sign-in click reuses the attempt that is still open", async
   // Nothing started yet.
   assert.equal(signInReusable({ ...live, url: undefined }, config, now), false);
   assert.equal(signInReusable(undefined, config, now), false);
+});
+
+await test("a refused authorize URL is read before a tab is opened", async () => {
+  // A revoked registration answers 302 to /ui/error, a page the host never sees.
+  // Fetching the URL first turns that silence into the service's own words.
+  const url = "https://auth.mistral.ai/oauth2/auth?client_id=bad&state=s";
+  const redirect = (location, status = 302) => ({
+    status,
+    headers: { get: (name) => (name.toLowerCase() === "location" ? location : null) },
+  });
+  const detail =
+    "Client authentication failed (e.g., unknown client, no client authentication included, or unsupported authentication method). The requested OAuth 2.0 Client does not exist.";
+  assert.equal(
+    await authorizeProblem(url, async () =>
+      redirect(`/ui/error?error=invalid_client&error_description=${encodeURIComponent(detail)}`),
+    ),
+    detail,
+  );
+  // A registration the service accepts answers the login page, not an error.
+  assert.equal(await authorizeProblem(url, async () => redirect("/ui/login?login_challenge=abc")), "");
+  // A code alone is better than nothing.
+  assert.equal(await authorizeProblem(url, async () => redirect("/ui/error?error=invalid_scope")), "invalid_scope");
+  // An unreachable service is not a verdict: the browser still gets its chance.
+  assert.equal(
+    await authorizeProblem(url, async () => {
+      throw new TypeError("fetch failed");
+    }),
+    "",
+  );
 });
 
 await test("a connection that never opened is retried, and a refusal is not", async () => {

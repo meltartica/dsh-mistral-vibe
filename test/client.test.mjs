@@ -820,6 +820,22 @@ assert.match(source, /clearTimeout\(REFRESH_LABEL_TIMER\)/, "the label timer is 
 assert.match(signedIn, /Sign out/, "a stored session can be forgotten");
 assert.doesNotMatch(signedIn, /Sign in with Mistral/, "no re-sign-in while a session is stored");
 
+// One tab, opened by the host: the page used to open a second one, and a second
+// tab on the same state token is a failed sign-in.
+assert.doesNotMatch(source, /window\.open/, "the page opens no tab of its own");
+assert.match(source, /payload\?\.opened === false/, "the page learns whether a tab really opened");
+assert.match(source, /if \(payload\?\.opened === false\) setSignInUrl\(url\)/, "the address is kept only when nothing opened");
+assert.match(source, /setInterval\(\(\) => \{[\s\S]{0,40}void reloadAuth\(\);/, "the page asks until the sign-in lands");
+assert.match(source, /\}, 2000\);/, "the poll has a period");
+assert.match(source, /auth !== null && auth\.pending === true/, "the poll runs only while a sign-in is open");
+
+// A failure is an alert that closes, not a line of text under the header.
+assert.match(source, /\.mv-alert\{box-sizing:border-box/, "the alert has its own rules");
+assert.match(source, /className: "mv-alert", role: "alert"/, "the message is announced as an alert");
+assert.match(source, /"aria-label": "Dismiss"/, "the alert can be closed");
+assert.match(source, /auth\?\.expired === true/, "an expired session says so");
+assert.match(source, /The account session expired\. Sign in again\./, "and says what to do");
+
 console.log("PASS client half registers the settings.section page Mistral Vibe");
 console.log("PASS the nav glyph is registered under the same id (settings.section.icon)");
 console.log("PASS the page talks to /mistral-vibe/config and /mistral-vibe/discover");
