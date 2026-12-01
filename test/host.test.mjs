@@ -49,6 +49,7 @@ import {
   stripWireFields,
   settingsServiceOf,
   signInExpired,
+  signInReusable,
   vibeAttributionMetadata,
   vibeUserAgentFor,
   listenForCallback,
@@ -2585,6 +2586,24 @@ await test("the callback port survives a listener that is only just closing", as
     (error) => error.code === "OAUTH" && /could not listen on 127\.0\.0\.1:18766/.test(error.message) && /vibe/.test(error.message),
   );
   await new Promise((resolve) => squatter.close(resolve));
+});
+
+await test("a second sign-in click reuses the attempt that is still open", async () => {
+  // The callback port admits one listener and the state token belongs to that
+  // attempt, so a second click must hand back the same URL instead of starting
+  // a competing one. Anything else and the older tab's link dies.
+  const config = oidcConfigOf({});
+  const now = 1_700_000_000_000;
+  const live = { url: "https://auth.mistral.ai/oauth2/auth?x=1", startedAt: now - 5_000, config };
+  assert.equal(signInReusable(live, config, now), true);
+  // A different port or client is a different registration: start fresh.
+  assert.equal(signInReusable(live, { ...config, port: 9000 }, now), false);
+  assert.equal(signInReusable(live, { ...config, clientId: "other" }, now), false);
+  // An attempt that has waited out its ten minutes is not reusable.
+  assert.equal(signInReusable({ ...live, startedAt: now - 11 * 60_000 }, config, now), false);
+  // Nothing started yet.
+  assert.equal(signInReusable({ ...live, url: undefined }, config, now), false);
+  assert.equal(signInReusable(undefined, config, now), false);
 });
 
 server.close();
