@@ -712,10 +712,22 @@ assert.doesNotMatch(source, /"Organization"/, "the organization follows the work
 
 seedHooks({});
 assert.match(account, /Sign in with Mistral/, "the account path offers the sign-in");
-assert.match(account, /Not signed in/, "an empty session says so");
+assert.doesNotMatch(account, /Not signed in/, "an empty session states nothing the button already says");
 assert.doesNotMatch(account, /ID token|loopback/, "the account path explains nothing the button implies");
 assert.doesNotMatch(account, /Sign out/, "nothing to sign out of yet");
-assert.match(signedIn, /Signed in as who@example/, "a stored session names its account");
+assert.match(signedIn, /who@example/, "a stored session names its account");
+assert.doesNotMatch(signedIn, /Signed in as/, "and states nothing around the name");
+
+// Switching mechanism is one stored field, so the segment answers the click and
+// the write follows: a full config read in front of it made the control feel
+// like a form being submitted.
+assert.match(
+	source,
+	/setState\(\(previous\) => \(previous === null \? previous : \{ \.\.\.previous, authMode: mode \}\)\)/,
+	"the switch paints itself before the write",
+);
+assert.doesNotMatch(source, /Using your Mistral account/, "no sentence announces the switch");
+assert.doesNotMatch(source, /Signed out\./, "no sentence announces the sign-out");
 assert.match(signedIn, /Sign out/, "a stored session can be forgotten");
 assert.doesNotMatch(signedIn, /Sign in with Mistral/, "no re-sign-in while a session is stored");
 
