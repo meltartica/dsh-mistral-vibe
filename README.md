@@ -24,13 +24,14 @@ dependencies. The two schema helpers it needs are vendored under `vendor/`.
   control and is never sent an unsupported effort.
 - **Reasoning as a block.** `{type: "thinking"}` chunks in `delta.content` become
   `reasoning-delta`, so the harness renders thinking instead of inlining it.
-- **One row per model.** `/v1/models` answers 64 rows for 13 models, one per alias;
-  discovery unions each id with its `aliases` array and emits one entry per model.
-- **Metadata from models.dev**, read field by field rather than guessed from ids: `type`
-  for chattability, `modalities.input` for vision (`attachment: true` is also set on
-  pdf/audio-only models), `limit.*` for the windows, `reasoning_options` for the levels.
-  A live `/v1/models` read outranks it on vision, so a capability change does not wait
-  for a release.
+- **The catalogue is models.dev**, read field by field rather than guessed from ids:
+  `type` for chattability, `modalities.input` for the modality list, `limit.*` for the
+  windows, `reasoning_options` for the levels, `status` to drop a retired id. It is the
+  only source that names a model *and* states what it takes, so one read gives the whole
+  list — no aliasing pass, no merge against a snapshot, no key required.
+- **`/v1/models` only for a custom endpoint.** A gateway or a local server is asked
+  directly, because models.dev describes Mistral's own ids and knows nothing about what
+  that host serves.
 - **A settings page** at Settings → **Mistral Vibe**: both credentials with an eye
   toggle, the endpoint, and the model list with ladder, modality and window per row.
 - **A live allowance meter** left of the composer, drawn from `GET /v1/billing/budget`:
@@ -145,7 +146,7 @@ The Studio route keeps its own key, always.
 | --- | --- |
 | `GET /mistral-vibe/config` | the row as the page needs it, plus `build` — no key values |
 | `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `userAgent`, `sendAffinity`, `imageMaxEdge`, `imageMaxBytesKb`, `offloadSeenImages`, `imageKeepBatches`, `maxRequestBytes`, `bypassRewrite`, `authMode`, `oidcIssuer`, `oidcClientId`, `oidcAudience`, `oidcScope`, `oidcPort`, `oidcOrganizationId`, `oidcWorkspaceId` |
-| `POST /mistral-vibe/discover` | merge `GET /v1/models` into the stored list; answers `{source, added, models, persisted}` |
+| `POST /mistral-vibe/discover` | read the catalogue (models.dev, or `GET /v1/models` for a custom endpoint) and save it; answers `{source, hasCredential, added, models, persisted}` |
 | `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint and credential |
 | `GET /mistral-vibe/user-agents` | the User-Agent choices and when the release list was last checked; `POST` forces a check |
 | `GET /mistral-vibe/auth` | which mechanism is selected, and what the stored session says about itself |
@@ -172,15 +173,18 @@ An id models.dev does not know keeps "levels unknown": no level control, no
 
 ## Fetching the model list
 
-**Fetch available models** calls `GET /v1/models` with the draft key, merges the answer
-into the store and saves it. What lands there:
+**Refresh** reads the catalogue and saves it. On a Mistral endpoint that read is
+models.dev, which needs no credential; on a custom endpoint it is `GET /v1/models` with
+the draft key. What lands in the store:
 
-- rows the shipped catalogue already serves, with their real limits and ladder;
-- rows Mistral serves that the bundle does not ship, marked **new**;
-- nothing that models.dev calls an `embedding`, `speech` or `transcription` record.
+- every chat model in the provider's lobe, with its name, modality list, windows and
+  thinking ladder;
+- no `embedding`, `speech` or `transcription` record, and no `status: "deprecated"` id;
+- the hidden rows ticked off, so one can be restored without a fetch.
 
-If the row cannot be written (read-only profile), the page says so instead of silently
-dropping the result.
+If models.dev cannot be reached the page keeps the list it already shows and the button
+answers "Offline"; if the list cannot be written (read-only profile), the page says so
+instead of silently dropping the result.
 
 ## Images and the prompt cache
 
@@ -257,7 +261,7 @@ npm run test:client      # the browser half, rendered against a React stub
 npm run check            # node --check both halves, the suites, then the audit
 npm run audit:harness    # this adapter through the installed harness's own validators
 npm run sync:models      # rewrite MODEL_CATALOGUE from models.dev
-npm run probe            # live /v1/models read with the stored key
+npm run probe            # live /v1/models read with the stored key (gateway path)
 npm run stamp            # rewrite the BUILD stamp in lib/index.js
 ```
 

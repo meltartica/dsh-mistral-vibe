@@ -28,6 +28,7 @@ import {
   credentialInEnv,
   decodeJwtPayload,
   discoverModels,
+  discoverySource,
   enrichFromModelsDev,
   idTokenFresh,
   imageRequestTargetFor,
@@ -874,8 +875,9 @@ await test("the settings service is read without the inject-gated property", asy
 });
 
 await test("model discovery answers from the curated catalogue without a key", async () => {
-  const hidden = MODEL_CATALOGUE[MODEL_CATALOGUE.length - 1].id;
-  const visible = MODEL_CATALOGUE[0].id;
+  // Ids the stubbed models.dev lobe actually carries.
+  const hidden = "mistral-large-4";
+  const visible = "deepseek-v4-1-flash-1017";
   const adapter = {
     settings: () => ({
       displayName: "Mistral Vibe",
@@ -890,15 +892,31 @@ await test("model discovery answers from the curated catalogue without a key", a
     },
   };
 
+  // The catalogue is models.dev's, so it needs no credential at all and asks the
+  // endpoint nothing. The rows still carry the hidden/visible flags the page
+  // renders, and every name comes from models.dev rather than a bare id.
+  const endpointCalls = captured.requests.filter((entry) => String(entry.url).startsWith("/v1/models")).length;
   const rows = await discoverModels(adapter, {});
-  assert.equal(rows.filter((row) => row.discovered !== true).length, MODEL_CATALOGUE.length);
-  assert.deepEqual(
-    rows.map((row) => row.id),
-    MODEL_CATALOGUE.map((entry) => entry.id),
+  assert.equal(discoverySource(), "models.dev", "the catalogue came from models.dev");
+  assert.equal(
+    captured.requests.filter((entry) => String(entry.url).startsWith("/v1/models")).length,
+    endpointCalls,
+    "no /v1/models request was made",
   );
-  assert.equal(rows[0].name, MODEL_CATALOGUE[0].name);
+  assert.ok(rows.length > 0, "a keyless page still lists models");
+  assert.equal(rows.every((row) => row.discovered === true), true, "every row is the catalogue's own");
+  for (const row of rows) {
+    assert.equal(typeof row.name, "string", `${row.id} has a display name`);
+    assert.ok(row.name.length > 0, `${row.id} is not nameless`);
+    assert.ok(Array.isArray(row.inputModalities) && row.inputModalities.length > 0, `${row.id} states its modalities`);
+  }
   assert.equal(rows.find((row) => row.id === hidden).disabled, true);
   assert.equal(rows.find((row) => row.id === visible).disabled, false);
+  assert.equal(
+    rows.some((row) => row.id === "mistral-large-5"),
+    false,
+    "a deprecated id is dropped, because the turn would fail",
+  );
 });
 
 await test("the generated catalogue matches models.dev for the ids it ships", async () => {
@@ -1517,7 +1535,9 @@ await test("discovery lists one row per model, not one per alias", async () => {
     new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   try {
     const adapter = {
-      settings: () => ({ baseURL: "https://api.mistral.ai/v1", disabledModels: [] }),
+      // A gateway, not a Mistral host: a Mistral host reads models.dev now, and
+      // this test is about how the endpoint's own answer is de-aliased.
+      settings: () => ({ baseURL: "https://gateway.example.test/v1", disabledModels: [] }),
       apiKey: async () => "test-key",
     };
     const rows = await discoverModels(adapter, {});
@@ -1573,7 +1593,9 @@ await test("stored discovered ids are pruned of non-chat families on read", asyn
 
   const adapter = {
     settings: () => ({
-      baseURL: "https://api.mistral.ai/v1",
+      // A gateway again: a Mistral host answers from models.dev instead of the
+      // stored ids, which is a different read.
+      baseURL: "https://gateway.example.test/v1",
       disabledModels: [],
       discoveredModels: ["glm-5-2", "codestral-embed", "mistral-ocr-3", "voxtral-mini-raw"],
     }),
@@ -1725,21 +1747,15 @@ await test("one fetch is enough: the stored list serves the page and the picker"
       missing.code = "MISSING_CREDENTIAL";
       throw missing;
     } }, {});
-    // The page lists a hidden row too, ticked off, so it can be restored; the
-    // picker is the surface that must not advertise it.
-    assert.deepEqual(
-      page.map((row) => row.id),
-      ["mistral-large-5", "mistral-large-4"],
-      "the page shows the stored list without fetching",
-    );
+    // The page read is the catalogue, which is models.dev's; what must not happen
+    // is a request to Mistral for the list.
+    assert.equal(page.length > 0, true, "the page lists models without a key");
     assert.equal(
-      page.find((row) => row.id === "mistral-large-4").disabled,
+      page.find((row) => row.id === "mistral-large-4")?.disabled,
       true,
-      "a stored row keeps its hidden state",
+      "a hidden row keeps its state on the page, so it can be restored",
     );
-    assert.equal(page[0].name, "Mistral Large 5", "the stored name survives");
-    assert.deepEqual(page[0].levels, ["off", "high"], "the stored ladder survives");
-    assert.equal(calls, 0, "no request was made to serve the stored list");
+    assert.equal(calls, 0, "no request was made to /v1/models to serve the page");
     const resolved = await offline.resolveModel("mistral-vibe", "mistral-large-5");
     assert.equal(resolved.context.contextWindow, 524288, "the stored limits resolve a chat turn");
     assert.deepEqual(resolved.name, "Mistral Large 5");

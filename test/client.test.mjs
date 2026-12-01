@@ -781,7 +781,7 @@ assert.match(
 assert.match(source, /const REFRESH_LABEL_MS = 2400;/, "the answer is temporary");
 assert.match(source, /"Up to date"/, "an unchanged list says so");
 assert.match(source, /\`Added \${added} model\${added === 1 \? "" : "s"}\`/, "a changed list counts what came in");
-assert.match(source, /flashLabel\("No key yet"\)/, "the catalogue answer is not dressed as a model count");
+assert.match(source, /flashLabel\("Offline"\)/, "an unreachable catalogue says so instead of counting models");
 assert.match(source, /clearTimeout\(REFRESH_LABEL_TIMER\)/, "the label timer is cleared, not leaked");
 
 assert.match(signedIn, /Sign out/, "a stored session can be forgotten");
