@@ -372,8 +372,29 @@ assert.match(
 	"a pill carries a surface, so it reads as a chip on any theme",
 );
 const glyphs = badgeNodes.filter((node) => node.type === "svg" && node.props?.width === 12);
-// The modalities are words now, so the only 12px glyph left is the window's.
-assert.equal(glyphs.length, 2, "each row keeps its window glyph at 12px");
+// Two window glyphs (one per seeded row) plus one mark per modality: text,
+// image and pdf on the first row, text on the second.
+assert.equal(glyphs.length, 6, "every badge that names a thing also draws its mark");
+for (const name of ["TextIcon", "ImageIcon", "FileIcon", "AudioIcon", "VideoIcon"]) {
+	assert.match(source, new RegExp(`function ${name}\\(`), `${name} exists for its modality`);
+}
+assert.match(source, /const MODALITY_MARKS = \{/, "each modality names its mark");
+assert.match(source, /Mark === undefined \? null : h\(Mark, \{ key: "mark" \}\)/, "a cell draws the mark beside the word");
+
+// The primary button wears the shell's button pair. The brand alias resolves to
+// a near-white fill in the dark theme, so a hardcoded white label made the
+// Sign in button a blank white block.
+assert.match(
+	source,
+	/background: "var\(--dsw-alias-button-primary-fill\)"/,
+	"the primary fill comes from the button token",
+);
+assert.match(
+	source,
+	/color: "var\(--dsw-alias-label-primary-foreground\)"/,
+	"and its label flips with the fill",
+);
+assert.doesNotMatch(source, /brand-primary, #4d6bfe/, "no foreign brand blue is left");
 
 // Type sizes: the field, the card headings and the buttons all render at 13px,
 // so a text input is never smaller than the heading above it.
