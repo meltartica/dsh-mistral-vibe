@@ -254,11 +254,11 @@ assert.match(populated, /1\.0\.0\+abc12345/, "the loaded host build is on the pa
 // modality, the context window. A discovered row whose effort list the API does
 // not publish says so instead of looking like a non-reasoning model.
 assert.match(populated, /Mistral Large 4/, "the catalogue row still carries its display name");
-assert.match(populated, /low · medium · high/, "the thinking ladder is on the row");
-assert.match(populated, /text \+ image/, "the modality is on the row");
+assert.match(populated, /low medium high/, "the thinking ladder is on the row");
+assert.match(populated, /Image/, "the modality is on the row");
 assert.match(populated, /1024K ctx/, "the context window is on the row");
 assert.match(populated, /thinking \(levels unknown\)/, "a discovered reasoning model admits its unknown ladder");
-assert.match(populated, /no thinking/, "a non-reasoning model says so");
+assert.match(populated, /Text/, "a text-only model says so");
 assert.match(populated, /Codestral 25\.08/, "a row without reasoning still shows its name");
 
 // The eye control is a real button with an accessible name and a pressed state,
@@ -300,6 +300,61 @@ assert.equal(eye[0].props["aria-pressed"], false, "a masked field reports the un
 const passwordFields = nodes.filter((node) => node.type === "input" && node.props?.type === "password");
 assert.equal(passwordFields.length, 2, "every secret starts masked");
 assert.equal(passwordFields[0].props.style.paddingRight, 34, "the input reserves room for the eye glyph");
+
+// The capability line states what the model can do; it is not a control. Every
+// level the model takes is drawn the same way, no level is ever marked selected,
+// and the two glyphs sit beside the modality and the window.
+seedHooks({
+	0: {
+		displayName: "Mistral Vibe",
+		route: "mistral-vibe",
+		baseURL: "https://api.mistral.ai/v1",
+		hasKey: true,
+		hasStudioKey: true,
+		disabledModels: [],
+		models: [
+			{
+				id: "ladder",
+				name: "Ladder",
+				contextWindow: 1048576,
+				inputModalities: ["text", "image"],
+				reasoning: true,
+				levels: ["off", "low", "high", "max"],
+			},
+			{ id: "plain", name: "Plain", contextWindow: 262144, inputModalities: ["text"] },
+		],
+	},
+});
+const badgeTree = exported.MistralVibeSection();
+const badgeNodes = elements(badgeTree);
+const badgeText = flatten(badgeTree).join(" ");
+seedHooks({});
+const levelSpans = badgeNodes.filter(
+	(node) =>
+		node.type === "span" &&
+		Array.isArray(node.children) &&
+		node.children.length === 1 &&
+		["off", "low", "high", "max"].includes(node.children[0]),
+);
+assert.equal(levelSpans.length, 4, "every level the model takes is on the row");
+for (const span of levelSpans) {
+	assert.equal(
+		span.props.style.background,
+		undefined,
+		`the ${span.children[0]} level carries no fill: a level is a capability, not a choice`,
+	);
+	assert.equal(span.props.style.color, undefined, `the ${span.children[0]} level carries no selected ink`);
+}
+assert.equal(
+	levelSpans.filter((span) => span.props.style.borderLeft !== undefined).length,
+	3,
+	"the levels are divided by hairlines instead of four separate pills",
+);
+assert.match(badgeText, /Image/, "a model that reads images says so");
+assert.match(badgeText, /\bText\b/, "a text-only model says that instead");
+assert.doesNotMatch(badgeText, /text \+ image/, "the old prose form is gone");
+const glyphs = badgeNodes.filter((node) => node.type === "svg" && node.props?.width === 12);
+assert.equal(glyphs.length, 4, "each row draws a modality glyph and a window glyph at 12px");
 
 // Type sizes: the field, the card headings and the buttons all render at 13px,
 // so a text input is never smaller than the heading above it.
