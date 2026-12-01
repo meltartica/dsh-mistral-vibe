@@ -256,7 +256,7 @@ assert.match(populated, /1\.0\.0\+abc12345/, "the loaded host build is on the pa
 assert.match(populated, /Mistral Large 4/, "the catalogue row still carries its display name");
 assert.match(populated, /low medium high/, "the thinking ladder is on the row");
 assert.match(populated, /Image/, "the modality is on the row");
-assert.match(populated, /1024K ctx/, "the context window is on the row");
+assert.match(populated, /1M ctx/, "a million-token window reads as 1M, not 1024K");
 assert.match(populated, /thinking \(levels unknown\)/, "a discovered reasoning model admits its unknown ladder");
 assert.match(populated, /Text/, "a text-only model says so");
 assert.match(populated, /Codestral 25\.08/, "a row without reasoning still shows its name");
@@ -353,6 +353,23 @@ assert.equal(
 assert.match(badgeText, /Image/, "a model that reads images says so");
 assert.match(badgeText, /\bText\b/, "a text-only model says that instead");
 assert.doesNotMatch(badgeText, /text \+ image/, "the old prose form is gone");
+
+// A pill is a pill because of its hairline. The theme has no
+// `border-secondary`, and an undefined custom property voids the whole
+// declaration at computed time, which is how the badges read as loose text.
+assert.doesNotMatch(clientSource, /--dsw-alias-border-secondary/, "no token the theme does not define");
+assert.doesNotMatch(clientSource, /--dsw-alias-state-accent-primary/, "the accent alias is brand-primary");
+assert.match(
+	clientSource,
+	/border: "1px solid var\(--dsw-alias-border-l2, rgba\(127, 127, 127, 0\.32\)\)"/,
+	"every pill keeps a literal fallback hairline",
+);
+assert.match(clientSource, /contextLabel\(model\.contextWindow\)/, "the window is formatted, not divided");
+assert.match(
+	clientSource,
+	/background: "var\(--dsw-alias-bg-layer-2, rgba\(127, 127, 127, 0\.08\)\)"/,
+	"a pill carries a surface, so it reads as a chip on any theme",
+);
 const glyphs = badgeNodes.filter((node) => node.type === "svg" && node.props?.width === 12);
 assert.equal(glyphs.length, 4, "each row draws a modality glyph and a window glyph at 12px");
 
