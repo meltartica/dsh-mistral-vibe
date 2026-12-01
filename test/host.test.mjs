@@ -8,6 +8,7 @@
  */
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
   mistralFailure,
@@ -1546,6 +1547,15 @@ await test("discovery lists one row per model, not one per alias", async () => {
 });
 
 
+
+await test("the discover reply reports counts, not sentences", async () => {
+  // The page answers inside the Refresh button, so the wire carries what it needs
+  // to count ("added", "source", "persisted") and no prose of its own.
+  const hostSource = readFileSync(new URL("../lib/index.js", import.meta.url), "utf8");
+  assert.doesNotMatch(hostSource, /notice: hasCredential/, "no sentence is built for the page");
+  assert.doesNotMatch(hostSource, /reported no models beyond this list/, "and none is left behind");
+  assert.match(hostSource, /\n      added,\n/, "the ids that arrived are on the wire");
+});
 
 await test("stored discovered ids are pruned of non-chat families on read", async () => {
   // The first fetch stored 64 raw API ids, embedding and OCR rows included, and

@@ -745,6 +745,21 @@ assert.match(
 );
 assert.doesNotMatch(source, /Using your Mistral account/, "no sentence announces the switch");
 assert.doesNotMatch(source, /Signed out\./, "no sentence announces the sign-out");
+// A save has one outcome and one place to report it: the error line. The Refresh
+// button answers in place instead of printing a sentence under the list.
+assert.doesNotMatch(source, /setNotice/, "no status sentence survives");
+assert.doesNotMatch(source, /error\.length > 0 \|\| notice\.length > 0/, "the status line is only for failures");
+assert.match(
+	source,
+	/refreshLabel\.length > 0 \? refreshLabel : "Refresh"/,
+	"the button carries the answer and then goes back to Refresh",
+);
+assert.match(source, /const REFRESH_LABEL_MS = 2400;/, "the answer is temporary");
+assert.match(source, /"Up to date"/, "an unchanged list says so");
+assert.match(source, /\`Added \${added} model\${added === 1 \? "" : "s"}\`/, "a changed list counts what came in");
+assert.match(source, /flashLabel\("No key yet"\)/, "the catalogue answer is not dressed as a model count");
+assert.match(source, /clearTimeout\(REFRESH_LABEL_TIMER\)/, "the label timer is cleared, not leaked");
+
 assert.match(signedIn, /Sign out/, "a stored session can be forgotten");
 assert.doesNotMatch(signedIn, /Sign in with Mistral/, "no re-sign-in while a session is stored");
 
