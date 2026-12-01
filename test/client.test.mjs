@@ -135,25 +135,18 @@ assert.equal(mark.type, "svg", "the glyph is inline SVG so it can follow current
 assert.equal(mark.props.width, 20, "the glyph follows the size the shell passes");
 assert.equal(glyph.component({ size: 16, active: false }).props.style.opacity, 0.72, "an inactive section dims its glyph");
 
-// The mark is the package artwork, path for path. Comparing the two files is
-// the only check that survives someone "tidying" the path data later.
-const iconSource = readFileSync(new URL("../icon.svg", import.meta.url), "utf8");
+// The mark is @lobehub/icons' monochrome Mistral glyph, path for path.
+// Pinning the path data here is the only check that survives someone
+// "tidying" the artwork later.
+const LOBE_MISTRAL_MONO =
+  "M3.428 3.4h3.429v3.428h3.429v3.429h-.002 3.431V6.828h3.427V3.4h3.43v13.714H24v3.429H13.714v-3.428h-3.428v-3.429h-3.43v3.428h3.43v3.429H0v-3.429h3.428V3.4zm10.286 13.715h3.428v-3.429h-3.427v3.429z";
 const clientSource = readFileSync(new URL("../lib/client.js", import.meta.url), "utf8");
-const iconPaths = [...iconSource.matchAll(/ d="(M[^"]+)"/g)].map((match) => match[1]);
-const iconStops = [...iconSource.matchAll(/stop-color="(#[0-9A-Fa-f]{6})"/g)].map((match) => match[1]);
-assert.equal(iconPaths.length, 3, "icon.svg carries three glyph paths");
-assert.equal(iconStops.length, 3, "icon.svg carries a three-stop gradient");
-for (const path of iconPaths) {
-  assert.ok(clientSource.includes(`d: "${path}"`), `the mark draws icon.svg path ${path}`);
-}
-for (const stop of iconStops) {
-  assert.ok(clientSource.includes(`stopColor: "${stop}"`), `the mark keeps the icon stop ${stop}`);
-}
-assert.match(clientSource, /viewBox: "0 0 64 64"/, "the mark uses the icon's viewBox");
-assert.match(clientSource, /x: 2, y: 2, width: 60, height: 60, rx: 14/, "the icon's rounded tile");
-assert.match(clientSource, /strokeWidth: 4/, "the icon's stroke weight");
-assert.doesNotMatch(clientSource, /wind bands/, "the improvised mark is gone");
-assert.equal(mark.props.viewBox, "0 0 64 64", "the rendered glyph is in icon space");
+assert.ok(clientSource.includes(`d: "${LOBE_MISTRAL_MONO}"`), "the mark draws the lobehub path verbatim");
+assert.match(clientSource, /viewBox: "0 0 24 24"/, "the mark uses the lobehub artboard");
+assert.match(clientSource, /fill: "currentColor"/, "the mark paints with currentColor");
+assert.match(clientSource, /h\(MistralVibeMark, \{ size: 18 \}\)/, "the page header shows the mark");
+assert.doesNotMatch(clientSource, /linearGradient/, "the improvised gradient tile is gone");
+assert.equal(mark.props.viewBox, "0 0 24 24", "the rendered glyph is in the artboard the artwork was drawn on");
 
 /* -------------------------------------------------------------- rendering */
 
