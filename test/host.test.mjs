@@ -51,6 +51,7 @@ import {
   signInExpired,
   vibeAttributionMetadata,
   vibeUserAgentFor,
+  listenForCallback,
   writeCredential,
 } from "../lib/index.js";
 
@@ -2559,6 +2560,31 @@ await test("an abandoned sign-in gives the callback port back", async () => {
   // sign-in that cannot arrive.
   assert.equal(signInExpired(0, now), true);
   assert.equal(signInExpired(undefined, now), true);
+});
+
+await test("the callback port survives a listener that is only just closing", async () => {
+  // The reported failure: pressing sign-in twice, or right after an abandoned
+  // attempt, answered `EADDRINUSE` against our own socket. The bind now waits
+  // the close out and retries, because the port cannot move -- the IdP has
+  // http://127.0.0.1:8766/callback registered as the redirect.
+  const port = 18766;
+  const first = createServer((_request, response) => response.end("ok"));
+  await listenForCallback(first, port);
+  const closed = new Promise((resolve) => first.close(resolve));
+  const second = createServer((_request, response) => response.end("ok"));
+  await listenForCallback(second, port);
+  await closed;
+  await new Promise((resolve) => second.close(resolve));
+
+  // A port held by somebody else is still an error, and it says so plainly.
+  const squatter = createServer((_request, response) => response.end("ok"));
+  await listenForCallback(squatter, port);
+  const doomed = createServer((_request, response) => response.end("ok"));
+  await assert.rejects(
+    () => listenForCallback(doomed, port),
+    (error) => error.code === "OAUTH" && /could not listen on 127\.0\.0\.1:18766/.test(error.message) && /vibe/.test(error.message),
+  );
+  await new Promise((resolve) => squatter.close(resolve));
 });
 
 server.close();
