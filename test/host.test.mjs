@@ -10,8 +10,10 @@ import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import {
   Config,
+  IMAGE_REQUEST_BUDGET,
   MODEL_CATALOGUE,
   MistralVibeAdapter,
+  affinityHeader,
   allowanceOf,
   budgetOf,
   budgetSnapshot,
@@ -20,14 +22,18 @@ import {
   credentialInEnv,
   discoverModels,
   enrichFromModelsDev,
+  imageRequestTargetFor,
   isChatModelId,
   isMistralBaseURL,
   modelsDevFacts,
   limitSnapshot,
+  projectOffloadedMessages,
+  requiredImageOffload,
   sanitizeMessages,
   credentialFromCommand,
   quotaCacheKey,
   rememberAllowance,
+  seenImageOffloadCount,
   trimToByteBudget,
   stripWireFields,
   settingsServiceOf,
@@ -773,8 +779,13 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
     "discoveredInfo",
     "discoveredModels",
     "displayName",
+    "imageKeepBatches",
+    "imageMaxBytesKb",
+    "imageMaxEdge",
     "maxRequestBytes",
     "modelsJson",
+    "offloadSeenImages",
+    "sendAffinity",
     "studioApiKey",
     "vibeAttribution",
   ]);
@@ -2116,6 +2127,161 @@ await test("a spent Vibe allowance finishes the turn on the Studio key", async (
       return true;
     },
   );
+});
+
+await test("an image is downscaled to the configured edge and never upscaled", async () => {
+  // A multi-megabyte image payload is what makes an image-bearing step miss
+  // Mistral's prefix cache, so the budget is a setting rather than a constant.
+  assert.deepEqual(imageRequestTargetFor(undefined), { width: 1024, height: 1024, maxBytes: 768 * 1024 });
+  assert.deepEqual(imageRequestTargetFor({ imageMaxEdge: 8000, imageMaxBytesKb: 99999 }), {
+    width: 4096,
+    height: 4096,
+    maxBytes: 8192 * 1024,
+  });
+  // Below the floor a value falls back to the default, never to a 100px image.
+  const floored = imageRequestTargetFor({ imageMaxEdge: 100, imageMaxBytesKb: 10 });
+  assert.equal(floored.width, 1024);
+  assert.equal(floored.maxBytes, 768 * 1024);
+  assert.equal(imageRequestTargetFor({ imageMaxEdge: 768, imageMaxBytesKb: 512 }).width, 768);
+
+  const remote = () => ({ apiKey: "k", baseURL: "https://api.mistral.ai/v1" });
+  const small = new MistralVibeAdapter(remote);
+  assert.deepEqual(small.imageRequestTarget("mistral-vibe", "m", { width: 300, height: 200, bytes: 4000 }), {
+    width: 300,
+    height: 200,
+    maxBytes: 4000,
+  }, "a source already inside the budget is left alone");
+
+  const big = new MistralVibeAdapter(() => ({ ...remote(), imageMaxEdge: 512 }));
+  assert.deepEqual(big.imageRequestTarget("mistral-vibe", "m", { width: 3000, height: 2000, bytes: 9000000 }), {
+    width: 512,
+    height: 512,
+    maxBytes: 768 * 1024,
+  });
+  // A source with no geometry still gets a budget instead of NaN.
+  assert.deepEqual(small.imageRequestTarget("mistral-vibe", "m", {}), { width: 1024, height: 1024, maxBytes: 768 * 1024 });
+});
+
+await test("x-affinity pins one Session to one instance, on Mistral's hosts only", async () => {
+  const mistral = { baseURL: "https://api.mistral.ai/v1" };
+  assert.deepEqual(affinityHeader(mistral, "sess-1"), { "x-affinity": "sess-1" });
+  assert.deepEqual(affinityHeader(mistral, ""), {});
+  assert.deepEqual(affinityHeader(mistral, undefined), {});
+  assert.deepEqual(affinityHeader({ ...mistral, sendAffinity: false }, "sess-1"), {});
+  // A gateway or self-hosted base URL gets no undocumented header.
+  assert.deepEqual(affinityHeader({ baseURL: "https://gateway.example.com/v1" }, "sess-1"), {});
+  assert.deepEqual(affinityHeader(undefined, "sess-1"), { "x-affinity": "sess-1" }, "the default base is Mistral's own");
+
+  const seen = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode('data: {"id":"x","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'),
+        );
+        controller.close();
+      },
+    });
+    return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+  try {
+    const on = new MistralVibeAdapter(() => ({ apiKey: "k", baseURL: "https://api.mistral.ai/v1" }));
+    const call = await on.prepareCall("mistral-vibe", "mistral-large-4");
+    for await (const _chunk of call.stream({ ...conversation, sessionId: "sess-9" })) void _chunk;
+    assert.equal(seen.at(-1).headers["x-affinity"], "sess-9", "the wire carries the session id");
+
+    const off = new MistralVibeAdapter(() => ({
+      apiKey: "k",
+      baseURL: "https://api.mistral.ai/v1",
+      sendAffinity: false,
+    }));
+    const plain = await off.prepareCall("mistral-vibe", "mistral-large-4");
+    for await (const _chunk of plain.stream({ ...conversation, sessionId: "sess-9" })) void _chunk;
+    assert.equal(seen.at(-1).headers["x-affinity"], undefined, "and the setting removes it");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+await test("an over-budget transcript is reported to the image offload executor", async () => {
+  // Mistral answers 400 code 3051 above 20 images. The harness owns the
+  // rewrite (one durable image/offload decision per batch), so the route only
+  // says how many occurrences have to go.
+  const images = (count) =>
+    Array.from({ length: count }, (_, index) => ({
+      role: "user",
+      id: `e${index}`,
+      content: [{ type: "image", attachment: { attachmentId: `a${index}`, bytes: 1000 } }],
+    }));
+  const bytes = (block) => block.attachment.bytes;
+  assert.equal(requiredImageOffload(images(20), IMAGE_REQUEST_BUDGET, bytes), 0);
+  assert.equal(requiredImageOffload(images(21), IMAGE_REQUEST_BUDGET, bytes), 4, "one over clears a whole quantum");
+  assert.equal(requiredImageOffload(images(41), IMAGE_REQUEST_BUDGET, bytes), 24);
+
+  // An occurrence already offloaded no longer counts, so the retry is clean.
+  const decided = images(21).map((message, index) =>
+    index < 4 ? { ...message, content: [{ ...message.content[0], offloaded: true }] } : message,
+  );
+  assert.equal(requiredImageOffload(decided, IMAGE_REQUEST_BUDGET, bytes), 0);
+
+  // The placeholder says it is not a failed read, or the model re-reads the file.
+  const projected = projectOffloadedMessages([
+    { role: "user", content: [{ type: "image", offloaded: true, attachment: { attachmentId: "att-1", name: "shot.png" } }] },
+  ]);
+  assert.equal(projected[0].content[0].type, "text");
+  assert.match(projected[0].content[0].text, /"shot\.png" \(att-1\)/);
+  assert.match(projected[0].content[0].text, /not a failed read/);
+  const untouched = [{ role: "user", content: [{ type: "text", text: "hi" }] }];
+  assert.equal(projectOffloadedMessages(untouched), untouched, "nothing offloaded keeps the same array");
+
+  // The refusal happens before anything is sent, and names the count.
+  const full = new MistralVibeAdapter(() => ({ apiKey: "test-key", baseURL }));
+  const prepared = await full.prepareCall("mistral-vibe", "mistral-large-4");
+  await assert.rejects(
+    async () => {
+      for await (const _chunk of prepared.stream({ ...conversation, messages: images(21) })) void _chunk;
+    },
+    (error) => {
+      assert.equal(error.code, "IMAGE_OFFLOAD_REQUIRED");
+      assert.equal(error.failure.offloadImages, 4);
+      assert.match(error.message, /20-image limit/);
+      return true;
+    },
+  );
+});
+
+await test("already-seen images are retired while the newest batches stay", async () => {
+  const seen = [
+    { role: "user", id: "e1", content: [{ type: "image", attachment: { attachmentId: "a1" } }] },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "got it" }],
+      source: { kind: "model", provider: "mistral-vibe", model: "mistral-large-4" },
+    },
+    { role: "user", id: "e2", content: [{ type: "text", text: "thanks" }] },
+  ];
+  assert.equal(seenImageOffloadCount(seen, "mistral-vibe", "mistral-large-4", 0), 1);
+  assert.equal(
+    seenImageOffloadCount(seen, "mistral-vibe", "mistral-large-4", 1),
+    0,
+    "the newest image batch stays visible, or a model reports it forgot the render",
+  );
+  assert.equal(seenImageOffloadCount(seen.slice(0, 1), "mistral-vibe", "mistral-large-4", 0), 0, "no answer yet, nothing seen");
+  assert.equal(
+    seenImageOffloadCount(seen, "mistral-vibe-studio", "mistral-large-4", 0),
+    0,
+    "another route's answer does not make the image seen",
+  );
+  // An image without a durable node id cannot be offloaded at all.
+  const transient = seen.map((message) => ({ ...message, id: undefined }));
+  assert.equal(seenImageOffloadCount(transient, "mistral-vibe", "mistral-large-4", 0), 0);
+
+  const settings = new MistralVibeAdapter(() => ({ apiKey: "k" })).settings();
+  assert.equal(settings.offloadSeenImages, false, "retiring history is opt-in");
+  assert.equal(settings.imageKeepBatches, 3);
+  assert.equal(settings.sendAffinity, true, "the affinity header is on unless turned off");
 });
 
 server.close();

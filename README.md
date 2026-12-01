@@ -32,6 +32,9 @@ dependencies. The two schema helpers it needs are vendored under `vendor/`.
 - **A live allowance meter** left of the composer, drawn from `GET /v1/billing/budget`:
   the bucket this route debits, with both buckets and the reset date under the cursor.
   When the read fails it says why instead of disappearing.
+- **A prompt cache that survives images.** Downscaling, `x-affinity` session pinning and a
+  one-decision-per-batch image offload keep an image-bearing transcript inside Mistral's
+  prefix cache instead of missing it on every step.
 - **Secrets stay out of the row file.** A saved key goes to the credential store and the
   YAML keeps only the reference; the page receives `hasKey` booleans, never a value.
 
@@ -71,6 +74,11 @@ Settings → **Mistral Vibe** owns every field. The same row is editable in
 | `disabledModels` | `[]` | ids hidden from the picker, still listed on the page |
 | `modelsJson` | `""` | the stored model list, written by **Fetch available models** |
 | `maxRequestBytes` | `2500000` | largest body sent; older turns are dropped to fit, because the gateway answers `503` near 5 MB |
+| `sendAffinity` | `true` | send `x-affinity: <session id>` so one Session keeps one backend instance, which is where its prompt cache lives |
+| `imageMaxEdge` | `1024` | longest edge an image is downscaled to; a smaller source is never upscaled |
+| `imageMaxBytesKb` | `768` | byte budget for one request image |
+| `offloadSeenImages` | `false` | retire images the model has already answered on, so they stop occupying the cached prefix |
+| `imageKeepBatches` | `3` | how many of the newest image batches keep their pixels when `offloadSeenImages` is on |
 | `bypassRewrite` | `true` | send `x-bili-passthrough: 1` so an in-process rewriter relays the body verbatim |
 
 Both keys are `role("secret")` and `volatile()`. `hasKey` counts a key in the credential
@@ -83,7 +91,7 @@ a key is never written into `cordis.patch.yml` as a fallback.
 | route | effect |
 | --- | --- |
 | `GET /mistral-vibe/config` | the row as the page needs it, plus `build` — no key values |
-| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `maxRequestBytes`, `bypassRewrite` |
+| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `sendAffinity`, `imageMaxEdge`, `imageMaxBytesKb`, `offloadSeenImages`, `imageKeepBatches`, `maxRequestBytes`, `bypassRewrite` |
 | `POST /mistral-vibe/discover` | merge `GET /v1/models` into the stored list; answers `{source, added, models, persisted}` |
 | `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint and credential |
 
@@ -116,6 +124,25 @@ into the store and saves it. What lands there:
 
 If the row cannot be written (read-only profile), the page says so instead of silently
 dropping the result.
+
+## Images and the prompt cache
+
+Mistral's cache only serves a request whose beginning repeats byte-for-byte, so two things
+matter more than they look:
+
+- **Size.** A 3 MB screenshot becomes a ~4 MB base64 payload, and every step that carries it
+  misses the cache. Images are downscaled to `imageMaxEdge` (1024px) and `imageMaxBytesKb`
+  (768 KB) before sending; a smaller source is never upscaled.
+- **Stability.** An over-budget transcript is not rewritten here. The route reports how many
+  image occurrences must go (`IMAGE_OFFLOAD_REQUIRED`, `offloadImages`), the harness records
+  one durable `image/offload` decision and retries, so the transcript changes once per batch
+  instead of once per turn. The 21st image therefore retires four old ones, not one.
+- **Instance.** `x-affinity: <session id>` pins every request of one Session to the backend
+  instance holding its prefix, and is only sent to Mistral's own hosts.
+
+`offloadSeenImages` goes further and retires images the model has already answered on, keeping
+the newest `imageKeepBatches` batches as pixels. It is off by default because it rewrites
+history; turn it on when a long visual Session spends its prompt on stale screenshots.
 
 ## Allowances and the credential
 
