@@ -573,6 +573,16 @@ assert.match(advanced, /Vibe 3\.2\.0/, "the picker lists the official client's s
 assert.match(advanced, /DeepSeek Harness/, "and this harness's own string");
 assert.doesNotMatch(advanced, /Edge px/, "the edge width is derived, so it has no knob");
 assert.match(advanced, /Keep/, "the retention count is still editable");
+assert.match(advanced, /Base URL/, "the endpoint lives here, not in a panel of its own");
+assert.equal(
+	clientSource.split('"Base URL"').length - 1,
+	1,
+	"there is exactly one endpoint field on the page",
+);
+assert.ok(
+	clientSource.indexOf('"Base URL"') < clientSource.indexOf('"User agent"'),
+	"and it sits above the user agent",
+);
 assert.match(source, /state\.userAgents/, "the picker renders the list the host offers");
 
 // A workspace picker only exists when the account has more than one: a single
