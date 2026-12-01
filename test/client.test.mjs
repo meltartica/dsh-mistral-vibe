@@ -228,6 +228,9 @@ assert.match(populated, /Account/, "the account row renders");
 assert.match(populated, /Vibe Code/, "the chat key is labelled with the Vibe Code name");
 assert.match(populated, /Studio/, "the account key is labelled with the Studio name");
 assert.ok((populated.match(/\bSave\b/g) ?? []).length >= 2, "each key row carries its own save");
+assert.match(populated, /Active/, "a stored key says it is active");
+assert.match(populated, /Not set/, "a key that is not stored says so");
+assert.doesNotMatch(populated, /••••••••/, "a stored key is not drawn as dots in an empty field");
 // No destructive control on a secret: an empty field and Save is the only unset,
 // so a mis-click cannot wipe a working credential.
 assert.doesNotMatch(populated, /\bClear\b/, "no clear control on either key");
@@ -326,6 +329,12 @@ assert.equal(exported.apply({ get: () => undefined }), undefined, "ctx.get fallb
 /* ------------------------------------------------------------- data plane */
 
 assert.match(source, /\/mistral-vibe\/config/, "the page reads and writes through the Host route");
+
+// A model checkbox paints its own click. The write is one row; the list came
+// from a network read, so routing the toggle through a reload made unchecking
+// a model feel stuck for seconds.
+assert.match(source, /setState\(\(previous\) =>/, "a toggle updates the document it already has");
+assert.doesNotMatch(source, /void save\(\{ disabledModels: next \}/, "a toggle does not wait on the catalogue");
 assert.match(source, /\/mistral-vibe\/discover/, "model discovery is a Host route, not a browser call to Mistral");
 assert.match(source, /cache: "no-store"/, "the page never reads a stale config");
 
