@@ -79,16 +79,16 @@ Settings → **Mistral Vibe** owns every field. The same row is editable in
 | `oidcAudience` | `https://api.mistral.ai` | the audience the ID token is minted for |
 | `oidcScope` | `openid offline_access email profile` | requested scope |
 | `oidcPort` | `8766` | loopback port for the sign-in callback |
-| `oidcOrganizationId` | `""` | organization to send; empty means discover it from `/v1/users/me/workspaces` |
-| `oidcWorkspaceId` | `""` | workspace to send, when the account has more than one |
-| `vibeUserAgent` | `true` | send `mistral-client-python/Mistral-Vibe/<version>` to Mistral's hosts instead of the harness User-Agent |
+| `oidcOrganizationId` | `""` | organization to send; empty, or no workspace chosen, means discover it from `/v1/users/me/workspaces` |
+| `oidcWorkspaceId` | `""` | workspace to send; the page only offers this when the account has more than one |
+| `userAgent` | `vibe` | User-Agent a Mistral-bound request names: `vibe` (the official client, newest known release), a pinned `vibe@3.2.0` / `vibe-plain@…` / `vibe-cli@…`, `default` for the harness one, or any product token. The release list is checked once a day |
 | `credentialCommand` | `""` | shell command whose first output line is the bearer to send, re-read once a minute |
 | `vibeAttribution` | `true` | send `metadata.call_source: "vibe_code"` so a completion draws on the Vibe allowance instead of the API one; only sent to Mistral's own hosts |
 | `disabledModels` | `[]` | ids hidden from the picker, still listed on the page |
 | `modelsJson` | `""` | the stored model list, written by **Fetch available models** |
 | `maxRequestBytes` | `2500000` | largest body sent; older turns are dropped to fit, because the gateway answers `503` near 5 MB |
 | `sendAffinity` | `true` | send `x-affinity: <session id>` so one Session keeps one backend instance, which is where its prompt cache lives |
-| `imageMaxEdge` | `1024` | longest edge an image is downscaled to; a smaller source is never upscaled |
+| `imageMaxEdge` | `1024` | longest edge an image is downscaled to; derived from the request, with no knob on the page — a smaller source is never upscaled |
 | `imageMaxBytesKb` | `768` | byte budget for one request image |
 | `offloadSeenImages` | `false` | retire images the model has already answered on, so they stop occupying the cached prefix |
 | `imageKeepBatches` | `3` | how many of the newest image batches keep their pixels when `offloadSeenImages` is on |
@@ -126,8 +126,11 @@ Three consequences worth knowing:
   `vibe/utils/oidc_marker.py`, not a server rule: the API accepts an ID token either way,
   which is why this route does not need the variable set.
 - The organization is required by the API, so it is discovered at sign-in and sent on every
-  call. If the lookup is refused (the token lacks `see_org_inference_usage`), set
-  `oidcOrganizationId` by hand; the sign-in still stores the session.
+  call. An account with several workspaces gets a **Workspace** picker in the advanced block,
+  and the organization follows whichever one is chosen; one workspace is not a choice, so the
+  row stays hidden. If the lookup itself is refused (the token lacks
+  `see_org_inference_usage`), set `oidcOrganizationId` by hand; the sign-in still stores the
+  session.
 - The token's claims are read for `exp`, `sub`, `email` and `nonce`, but its signature is
   **not** verified locally: the API is the verifier, and the browser's answer already
   arrived on a loopback port that only this process was listening on. The nonce and state
@@ -141,9 +144,10 @@ The Studio route keeps its own key, always.
 | route | effect |
 | --- | --- |
 | `GET /mistral-vibe/config` | the row as the page needs it, plus `build` — no key values |
-| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `vibeUserAgent`, `sendAffinity`, `imageMaxEdge`, `imageMaxBytesKb`, `offloadSeenImages`, `imageKeepBatches`, `maxRequestBytes`, `bypassRewrite`, `authMode`, `oidcIssuer`, `oidcClientId`, `oidcAudience`, `oidcScope`, `oidcPort`, `oidcOrganizationId`, `oidcWorkspaceId` |
+| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `userAgent`, `sendAffinity`, `imageMaxEdge`, `imageMaxBytesKb`, `offloadSeenImages`, `imageKeepBatches`, `maxRequestBytes`, `bypassRewrite`, `authMode`, `oidcIssuer`, `oidcClientId`, `oidcAudience`, `oidcScope`, `oidcPort`, `oidcOrganizationId`, `oidcWorkspaceId` |
 | `POST /mistral-vibe/discover` | merge `GET /v1/models` into the stored list; answers `{source, added, models, persisted}` |
 | `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint and credential |
+| `GET /mistral-vibe/user-agents` | the User-Agent choices and when the release list was last checked; `POST` forces a check |
 | `GET /mistral-vibe/auth` | which mechanism is selected, and what the stored session says about itself |
 | `POST /mistral-vibe/auth/login` | start a sign-in and answer `{url}`, so the page can offer the link |
 | `POST /mistral-vibe/auth/signout` | forget the session, revoking the refresh token when the issuer can |

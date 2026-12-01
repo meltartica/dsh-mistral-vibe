@@ -56,6 +56,11 @@ import {
   signInReusable,
   vibeAttributionMetadata,
   vibeUserAgentFor,
+  checkVibeVersions,
+  userAgentOptions,
+  resolveUserAgent,
+  vibeVersionsFromTags,
+  knownVibeVersions,
   listenForCallback,
   writeCredential,
 } from "../lib/index.js";
@@ -834,6 +839,7 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
     "oidcWorkspaceId",
     "sendAffinity",
     "studioApiKey",
+    "userAgent",
     "vibeAttribution",
     "vibeUserAgent",
   ]);
@@ -2549,6 +2555,64 @@ await test("the account's ID token is the bearer, with the organization beside i
   assert.equal(vibeUserAgentFor({}, "https://api.mistral.ai/v1"), "mistral-client-python/Mistral-Vibe/3.2.0");
   assert.equal(vibeUserAgentFor({}, "https://gateway.example/v1"), ATTRIBUTION_UA);
   assert.equal(vibeUserAgentFor({ vibeUserAgent: false }, "https://api.mistral.ai/v1"), ATTRIBUTION_UA);
+  // A named choice wins, a pinned one keeps its version, and anything that is
+  // not a product token falls back to this harness.
+  assert.equal(vibeUserAgentFor({ userAgent: "vibe-plain" }, "https://api.mistral.ai/v1"), "Mistral-Vibe/3.2.0");
+  assert.equal(vibeUserAgentFor({ userAgent: "vibe@3.1.5" }, "https://api.mistral.ai/v1"), "mistral-client-python/Mistral-Vibe/3.1.5");
+  assert.equal(vibeUserAgentFor({ userAgent: "vibe-cli@3.0.0" }, "https://api.mistral.ai/v1"), "MistralAI-VibeCLI/3.0.0");
+  assert.equal(vibeUserAgentFor({ userAgent: "default" }, "https://api.mistral.ai/v1"), ATTRIBUTION_UA);
+  assert.equal(vibeUserAgentFor({ userAgent: "nonsense" }, "https://api.mistral.ai/v1"), ATTRIBUTION_UA);
+  assert.equal(vibeUserAgentFor({ userAgent: "vibe" }, "https://api.mistral.ai/v1"), "mistral-client-python/Mistral-Vibe/3.2.0");
+});
+
+await test("a release tag list becomes the user agents the page offers", async () => {
+  const versions = vibeVersionsFromTags([
+    { name: "v3.10.0" },
+    { name: "v3.2.0" },
+    { name: "v3.1.5" },
+    { name: "nightly" },
+    { name: "3.1.5" },
+    { name: "v2.9.9" },
+  ]);
+  // Numeric order, not string order: 3.10.0 comes before 3.2.0.
+  assert.deepEqual(versions, ["3.10.0", "3.2.0", "3.1.5", "2.9.9"]);
+  assert.deepEqual(vibeVersionsFromTags(undefined), [], "a missing list is not a crash");
+
+  assert.equal(resolveUserAgent(""), ATTRIBUTION_UA);
+  assert.equal(resolveUserAgent("vibe"), "mistral-client-python/Mistral-Vibe/3.2.0");
+  assert.equal(resolveUserAgent("vibe@9.9.9"), "mistral-client-python/Mistral-Vibe/9.9.9");
+  assert.equal(resolveUserAgent("acme-gateway/1.0"), "acme-gateway/1.0");
+
+  const offers = userAgentOptions();
+  assert.equal(offers[0].value, "default", "the harness is always the first choice");
+  assert.ok(
+    offers.some((option) => option.value === "vibe"),
+    "the newest Vibe release is a choice",
+  );
+  assert.ok(
+    offers.every((option) => typeof option.label === "string" && option.label.length > 0),
+    "every choice is labelled",
+  );
+
+  // A check against the released tags replaces the fallback, and a failure
+  // keeps whatever the last good answer was.
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => [{ name: "v4.0.0" }, { name: "v3.2.0" }],
+    });
+    await checkVibeVersions();
+    assert.deepEqual(knownVibeVersions(), ["4.0.0", "3.2.0"]);
+    assert.equal(resolveUserAgent("vibe"), "mistral-client-python/Mistral-Vibe/4.0.0");
+
+    globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
+    await assert.rejects(() => checkVibeVersions(), /release list answered 503/);
+    assert.deepEqual(knownVibeVersions(), ["4.0.0", "3.2.0"], "a failed check keeps the last good list");
+  } finally {
+    globalThis.fetch = original;
+    await checkVibeVersions().catch(() => undefined);
+  }
 });
 
 

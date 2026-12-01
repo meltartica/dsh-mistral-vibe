@@ -548,6 +548,103 @@ seedHooks({
   },
 });
 const signedIn = flatten(exported.MistralVibeSection()).join(" ");
+// The advanced block: a User-Agent picker, the two image numbers that are worth
+// a knob, and no edge width — that one is derived from the request itself.
+seedHooks({ 0: {
+    displayName: "Mistral Vibe",
+    baseURL: "https://api.mistral.ai/v1",
+    apiKeyEnv: "MISTRAL_API_KEY",
+    authMode: "oidc",
+    hasKey: true,
+    hasStudioKey: false,
+    disabledModels: [],
+    models: [],
+    userAgent: "vibe",
+    userAgents: [
+      { value: "default", label: "DeepSeek Harness" },
+      { value: "vibe", label: "Vibe 3.2.0" },
+      { value: "vibe-plain", label: "Vibe, bare 3.2.0" },
+    ],
+  }, 9: { mode: "oidc", issuer: "https://auth.mistral.ai", signedIn: false }, 10: true, 11: {} });
+const advanced = flatten(exported.MistralVibeSection()).join(" ");
+seedHooks({});
+assert.match(advanced, /User agent/, "the user agent is a choice, not a checkbox");
+assert.match(advanced, /Vibe 3\.2\.0/, "the picker lists the official client's strings");
+assert.match(advanced, /DeepSeek Harness/, "and this harness's own string");
+assert.doesNotMatch(advanced, /Edge px/, "the edge width is derived, so it has no knob");
+assert.match(advanced, /Keep/, "the retention count is still editable");
+assert.match(source, /state\.userAgents/, "the picker renders the list the host offers");
+
+// A workspace picker only exists when the account has more than one: a single
+// workspace needs no decision, and the organization follows the choice.
+seedHooks({
+  0: {
+    displayName: "Mistral Vibe",
+    baseURL: "https://api.mistral.ai/v1",
+    apiKeyEnv: "MISTRAL_API_KEY",
+    authMode: "oidc",
+    hasKey: true,
+    hasStudioKey: false,
+    disabledModels: [],
+    models: [],
+    userAgent: "vibe",
+    userAgents: [
+      { value: "default", label: "DeepSeek Harness" },
+      { value: "vibe", label: "Vibe 3.2.0" },
+      { value: "vibe-plain", label: "Vibe, bare 3.2.0" },
+    ],
+  },
+  9: {
+    mode: "oidc",
+    issuer: "https://auth.mistral.ai",
+    signedIn: true,
+    email: "who@example",
+    workspaceId: "ws-a",
+    workspaces: [
+      { id: "ws-a", organizationId: "org-a", name: "Team A" },
+      { id: "ws-b", organizationId: "org-b", name: "Team B" },
+    ],
+  },
+  10: true,
+  11: {},
+});
+const twoWorkspaces = flatten(exported.MistralVibeSection()).join(" ");
+seedHooks({
+  0: {
+    displayName: "Mistral Vibe",
+    baseURL: "https://api.mistral.ai/v1",
+    apiKeyEnv: "MISTRAL_API_KEY",
+    authMode: "oidc",
+    hasKey: true,
+    hasStudioKey: false,
+    disabledModels: [],
+    models: [],
+    userAgent: "vibe",
+    userAgents: [
+      { value: "default", label: "DeepSeek Harness" },
+      { value: "vibe", label: "Vibe 3.2.0" },
+      { value: "vibe-plain", label: "Vibe, bare 3.2.0" },
+    ],
+  },
+  9: {
+    mode: "oidc",
+    issuer: "https://auth.mistral.ai",
+    signedIn: true,
+    email: "who@example",
+    workspaceId: "ws-a",
+    workspaces: [{ id: "ws-a", organizationId: "org-a", name: "Team A" }],
+  },
+  10: true,
+  11: {},
+});
+const oneWorkspace = flatten(exported.MistralVibeSection()).join(" ");
+seedHooks({});
+assert.match(twoWorkspaces, /Workspace/, "two workspaces are a choice");
+assert.match(twoWorkspaces, /Team B/, "the picker names them");
+assert.doesNotMatch(oneWorkspace, /Team A/, "one workspace is not a choice");
+assert.match(source, /workspaceChoices\.length > 1/, "the row hides itself while there is nothing to pick");
+assert.doesNotMatch(source, /"Organization"/, "the organization follows the workspace instead of being typed");
+
 seedHooks({});
 assert.match(account, /Sign in with Mistral/, "the account path offers the sign-in");
 assert.match(account, /Not signed in/, "an empty session says so");
@@ -563,5 +660,6 @@ console.log("PASS the page talks to /mistral-vibe/config and /mistral-vibe/disco
 console.log("PASS no schema form, no plugins.row.config, no harness UI imports");
 console.log("PASS a populated render shows both key cards and the model list");
 console.log("PASS the sign-in card offers an account and describes the stored session");
+console.log("PASS the advanced block picks a user agent and hides a workspace that is not a choice");
 console.log("PASS the quota pill needs no props and shows the allowance this route debits");
 console.log(`PASS apply() is inert without services (${calls.length} fetch calls at import)`);
