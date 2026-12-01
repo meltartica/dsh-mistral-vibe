@@ -146,6 +146,8 @@ assert.match(clientSource, /viewBox: "0 0 24 24"/, "the mark uses the lobehub ar
 assert.match(clientSource, /fill: "currentColor"/, "the mark paints with currentColor");
 assert.match(clientSource, /h\(MistralVibeMark, \{ size: 18 \}\)/, "the page header shows the mark");
 assert.doesNotMatch(clientSource, /linearGradient/, "the improvised gradient tile is gone");
+assert.match(clientSource, /flexShrink: 0/, "a panel never shrinks below its content inside the scrolling column");
+assert.match(clientSource, /minHeight: 0,\n\t+overflowY: "auto"/, "the column scrolls instead of clipping");
 assert.equal(mark.props.viewBox, "0 0 24 24", "the rendered glyph is in the artboard the artwork was drawn on");
 
 /* -------------------------------------------------------------- rendering */
