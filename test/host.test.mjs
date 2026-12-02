@@ -843,6 +843,7 @@ await test("dsh-settings volatileForm() accepts this schema instead of dropping 
     "oidcPort",
     "oidcScope",
     "oidcWorkspaceId",
+    "pillVisibility",
     "sendAffinity",
     "studioApiKey",
     "userAgent",
@@ -2397,9 +2398,24 @@ await test("already-seen images are retired while the newest batches stay", asyn
   assert.equal(seenImageOffloadCount(transient, "mistral-vibe", "mistral-large-4", 0), 0);
 
   const settings = new MistralVibeAdapter(() => ({ apiKey: "k" })).settings();
+  assert.equal(settings.pillVisibility, "always", "the meter is shown unless the page says otherwise");
   assert.equal(settings.offloadSeenImages, false, "retiring history is opt-in");
   assert.equal(settings.imageKeepBatches, 3);
   assert.equal(settings.sendAffinity, true, "the affinity header is on unless turned off");
+});
+
+await test("the pill setting knows three words and nothing else", async () => {
+  // One stored word decides where the meter shows. A hand-edited document that
+  // says something else must not hide it: the default is the visible case.
+  const read = (value) =>
+    new MistralVibeAdapter(() => (value === undefined ? { apiKey: "k" } : { apiKey: "k", pillVisibility: value }))
+      .settings().pillVisibility;
+  assert.equal(read("always"), "always");
+  assert.equal(read("selected"), "selected");
+  assert.equal(read("off"), "off");
+  assert.equal(read(undefined), "always", "unset means the meter is shown");
+  assert.equal(read("sometimes"), "always", "an unknown word falls back instead of hiding the meter");
+  assert.equal(read(""), "always");
 });
 
 await test("a tool result whose call is gone never reaches the wire", async () => {

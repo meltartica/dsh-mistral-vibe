@@ -441,9 +441,9 @@ assert.doesNotMatch(source, /quotaCard|planFields/, "its renderers are gone too"
 
 /* ------------------------------------------------------------- quota pill */
 
-// The composer slot hands its occupants no props at all (the shell renders
-// `conversation.input.right` with `{}`), so the pill must stand on its own. These
-// renders pass nothing, which is exactly what the shell passes.
+// The slot's owner share is `{}`, but the shell still hands every entry the
+// Session standard kit, so these renders pass nothing and the pill must still
+// stand on its own: only the visibility rule looks further.
 const BUDGETS = {
   api: { used: 0, limit: 15, remaining: 15, percentage: 0, currency: "USD", resetAt: "2026-12-01T00:00:00Z", payg: false },
   vibe: { used: 11.69, limit: 150, remaining: 138.31, percentage: 7.79, currency: "USD", resetAt: "2026-12-01T00:00:00Z", payg: false },
@@ -585,13 +585,71 @@ assert.match(
   /see_org_inference_usage/,
   "a 403 names the permission the key lacks",
 );
+// The rule itself: "always" and "off" ignore the selection, "selected" compares
+// the Session's route with this plugin's two ids, and a selection nobody can read
+// counts as ours rather than hiding the meter.
+const ROUTES = ["mistral-vibe", "mistral-vibe-studio"];
+assert.equal(exported.pillWanted("always", ROUTES, { provider: "other", model: "m" }), true, "always shows");
+assert.equal(exported.pillWanted("off", ROUTES, { provider: "mistral-vibe", model: "m" }), false, "off hides");
+assert.equal(
+	exported.pillWanted("selected", ROUTES, { provider: "mistral-vibe", model: "m" }),
+	true,
+	"a model of this route keeps the pill",
+);
+assert.equal(
+	exported.pillWanted("selected", ROUTES, { provider: "mistral-vibe-studio", model: "m" }),
+	true,
+	"the Studio route is this plugin's route too",
+);
+assert.equal(
+	exported.pillWanted("selected", ROUTES, { provider: "other", model: "m" }),
+	false,
+	"another route's model hides the pill",
+);
+assert.equal(exported.pillWanted("selected", ROUTES, undefined), true, "an unreadable selection shows it");
+assert.equal(exported.pillWanted("selected", undefined, { provider: "other", model: "m" }), true, "an unread host shows it");
+
+// And the gate is what the render actually applies.
+const pillData = { budgets: BUDGETS, spends: "api", visibility: "selected", providers: ROUTES };
+seedHooks({ 0: pillData, 1: null, 3: "selected" });
+assert.equal(
+	exported.QuotaPill({ useProjection: () => ({ next: { provider: "other", model: "m" }, lastUsed: null }) }),
+	null,
+	"a Session on another route draws no pill",
+);
+seedHooks({ 0: pillData, 1: null, 3: "selected" });
+assert.match(
+	flatten(elements(exported.QuotaPill({ useProjection: () => ({ next: { provider: "mistral-vibe", model: "m" }, lastUsed: null }) }))).join(" "),
+	/\$0\.00 \/ \$15\.00/,
+	"the same Session on this route draws it",
+);
+seedHooks({ 0: { ...pillData, visibility: "off" }, 1: null, 3: "off" });
+assert.equal(
+	exported.QuotaPill({ useProjection: () => ({ next: { provider: "mistral-vibe", model: "m" }, lastUsed: null }) }),
+	null,
+	"the setting alone can hide the pill",
+);
+// A rule that arrives after the pill mounted reaches it: the page writes the
+// store and every mounted pill re-reads.
+exported.notePillVisibility("off");
+seedHooks({ 0: { ...pillData, visibility: "off" }, 1: null });
+assert.equal(
+	exported.QuotaPill({ useProjection: () => ({ next: { provider: "mistral-vibe", model: "m" }, lastUsed: null }) }),
+	null,
+	"a saved rule reaches a pill that was already mounted",
+);
+exported.notePillVisibility(undefined);
+
 seedHooks({});
 assert.equal(exported.QuotaPill({}), null, "nothing has loaded yet, so nothing is drawn");
 assert.equal(exported.primaryBucket(undefined, "api"), undefined, "an absent snapshot picks nothing");
 assert.equal(exported.primaryBucket({ api: BUDGETS.api }, "vibe").label, "API", "the label follows the bucket shown");
 
-// Independence from the session is a contract, not a coincidence.
-assert.doesNotMatch(source, /useProjection|modelSelection/, "the pill reads no session projection");
+// Where the pill belongs is the only thing it reads from the session, and it
+// reads it through the kit rather than inventing a second source.
+assert.match(source, /props\.useProjection/, "the pill asks the kit for the projection hook");
+assert.match(source, /useProjection\("modelSelection"\)/, "the selection is the one projection it wants");
+assert.match(source, /if \(!pillWanted\(visibility, providers, selection\)\) return null;/, "the rule gates the render");
 assert.match(source, /cache: "no-store"/, "the pill's poll never reads a stale allowance");
 assert.match(source, /class PillBoundary extends React\.Component/, "a throw in the pill is contained");
 assert.match(source, /position: "fixed"/, "the tooltip escapes the composer's overflow box");
@@ -844,4 +902,5 @@ console.log("PASS a populated render shows both key cards and the model list");
 console.log("PASS the sign-in card offers an account and describes the stored session");
 console.log("PASS the advanced block picks a user agent and hides a workspace that is not a choice");
 console.log("PASS the quota pill needs no props and shows the allowance this route debits");
+console.log("PASS the pill shows where the page says, and follows a Session on another route");
 console.log(`PASS apply() is inert without services (${calls.length} fetch calls at import)`);

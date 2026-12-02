@@ -36,7 +36,8 @@ dependencies. The two schema helpers it needs are vendored under `vendor/`.
   toggle, the endpoint, and the model list with ladder, modality and window per row.
 - **A live allowance meter** left of the composer, drawn from `GET /v1/billing/budget`:
   the bucket this route debits, with both buckets and the reset date under the cursor.
-  When the read fails it says why instead of disappearing.
+  When the read fails it says why instead of disappearing. Where it shows is a setting: always,
+  only while a model of this route is the Session's selection, or off.
 - **A prompt cache that survives images.** Downscaling, `x-affinity` session pinning and a
   one-decision-per-batch image offload keep an image-bearing transcript inside Mistral's
   prefix cache instead of missing it on every step.
@@ -88,6 +89,7 @@ Settings → **Mistral Vibe** owns every field. The same row is editable in
 | `disabledModels` | `[]` | ids hidden from the picker, still listed on the page |
 | `modelsJson` | `""` | the stored model list, written by **Fetch available models** |
 | `maxRequestBytes` | `2500000` | largest body sent; older turns are dropped to fit, because the gateway answers `503` near 5 MB |
+| `pillVisibility` | `always` | where the monthly allowance pill shows in the composer: `always`, `selected` while the Session's model is on one of this plugin's routes, or `off` |
 | `sendAffinity` | `true` | send `x-affinity: <session id>` so one Session keeps one backend instance, which is where its prompt cache lives |
 | `imageMaxEdge` | `1024` | longest edge an image is downscaled to; derived from the request, with no knob on the page — a smaller source is never upscaled |
 | `imageMaxBytesKb` | `768` | byte budget for one request image |
@@ -153,9 +155,9 @@ The Studio route keeps its own key, always.
 | route | effect |
 | --- | --- |
 | `GET /mistral-vibe/config` | the row as the page needs it, plus `build` — no key values |
-| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `userAgent`, `sendAffinity`, `imageMaxEdge`, `imageMaxBytesKb`, `offloadSeenImages`, `imageKeepBatches`, `maxRequestBytes`, `bypassRewrite`, `authMode`, `oidcIssuer`, `oidcClientId`, `oidcAudience`, `oidcScope`, `oidcPort`, `oidcOrganizationId`, `oidcWorkspaceId` |
+| `POST /mistral-vibe/config` | save keys, `baseURL`, `displayName`, `disabledModels`, `credentialCommand`, `vibeAttribution`, `userAgent`, `sendAffinity`, `imageMaxEdge`, `imageMaxBytesKb`, `offloadSeenImages`, `imageKeepBatches`, `maxRequestBytes`, `bypassRewrite`, `pillVisibility`, `authMode`, `oidcIssuer`, `oidcClientId`, `oidcAudience`, `oidcScope`, `oidcPort`, `oidcOrganizationId`, `oidcWorkspaceId` |
 | `POST /mistral-vibe/discover` | read the catalogue (models.dev, or `GET /v1/models` for a custom endpoint) and save it; answers `{source, hasCredential, added, models, persisted}` |
-| `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint and credential |
+| `GET /mistral-vibe/quota` | both monthly buckets from `GET /v1/billing/budget`, cached 5 min per endpoint and credential, with `visibility` and `providers` so the pill knows where it belongs |
 | `GET /mistral-vibe/user-agents` | the User-Agent choices and when the release list was last checked; `POST` forces a check |
 | `GET /mistral-vibe/auth` | which mechanism is selected, and what the stored session says about itself |
 | `POST /mistral-vibe/auth/login` | start a sign-in and answer `{url, redirectUri, opened}`, so the page knows whether a tab opened |
