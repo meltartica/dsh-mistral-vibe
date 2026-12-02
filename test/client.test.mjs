@@ -261,6 +261,12 @@ assert.match(populated, /thinking \(levels unknown\)/, "a discovered reasoning m
 assert.match(populated, /Text/, "a text-only model says so");
 assert.match(populated, /Codestral 25\.08/, "a row without reasoning still shows its name");
 
+// A row is a name and what the model can do. The "new" badge marked anything the
+// endpoint had not been asked for before, which says nothing about the model and
+// is not coming back: it read as a status the page could not explain.
+assert.doesNotMatch(clientSource, /["']new["']/, "a model row carries no new badge");
+assert.doesNotMatch(clientSource, /model\.discovered === true/, "and nothing draws one from the row flag");
+
 // The eye control is a real button with an accessible name and a pressed state,
 // and the input keeps room for the glyph so the two never overlap.
 const elements = (node, out = []) => {
