@@ -17,18 +17,24 @@
  * so it stays safe to run in CI.
  */
 import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const DEFAULT_HARNESS =
   "C:\\Users\\Win\\AppData\\Local\\Programs\\DSH NEXT\\resources\\app\\node_modules\\@deepseek-ai\\dsh-llm\\lib\\index.js";
 const harnessPath = process.env.DSH_LLM_PATH ?? DEFAULT_HARNESS;
+const attachmentPath = process.env.DSH_ATTACHMENT_PATH ?? resolve(dirname(harnessPath), "../../dsh-attachment-local/lib/index.js");
 
 if (!existsSync(harnessPath)) {
   console.log(`SKIP harness contract audit: ${harnessPath} not found`);
   process.exit(0);
 }
 
-const { MistralVibeAdapter, MODEL_CATALOGUE, RETIRED_MODEL_IDS } = await import("../lib/index.js");
+const { MistralVibeAdapter, MODEL_CATALOGUE, RETIRED_MODEL_IDS, imageRequestTargetFor } = await import("../lib/index.js");
 const { LlmRuntime, AssistantStreamAccumulator, BlockAssembler } = await import(`file://${harnessPath}`);
+const { readRequestImageFile } = existsSync(attachmentPath) ? await import(pathToFileURL(attachmentPath).href) : {};
 
 const PROVIDER = "mistral-vibe";
 const failures = [];
@@ -158,6 +164,31 @@ await check("reasoning ladders have unique ids and a default inside the ladder",
     if (!ids.includes(reasoning.defaultEffort)) {
       throw new Error(`${row.id} default ${reasoning.defaultEffort} not in ${ids.join(",")}`);
     }
+  }
+});
+
+await check("image request targets pass the desktop attachment contract", async () => {
+  if (readRequestImageFile === undefined) return "SKIP attachment-local not found";
+  const data = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const ref = { attachmentId: "audit-image", mediaType: "image/png", bytes: data.length, width: 1, height: 1 };
+  const targets = [
+    imageRequestTargetFor({}),
+    adapter.imageRequestTarget(PROVIDER, MODEL_CATALOGUE[0].id, ref),
+  ];
+  const root = await mkdtemp(join(tmpdir(), "dsh-mistral-vibe-image-audit-"));
+  try {
+    for (const target of targets) {
+      const image = await readRequestImageFile(root, { ref, data }, target, { minShrinkFactor: 1.1, byteHeadroom: 0.95 });
+      if (image.width !== 1 || image.height !== 1 || image.bytes !== data.length) {
+        throw new Error(`unexpected image projection ${image.width}x${image.height}, ${image.bytes} bytes`);
+      }
+    }
+    return `${targets.length} target shapes accepted`;
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

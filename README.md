@@ -179,9 +179,10 @@ A level is sent only when the model publishes one:
 | model | levels | wire |
 | --- | --- | --- |
 | `deepseek-v4-1-flash-1017` | off, low, high, max | `none`, `low`, `high`, `max` |
+| `mistral-5-flash`, `mistral-5-nano`, `zai-glm-5-4` | low, high, max | verbatim |
 | `mistral-large-4` | low, medium, high | verbatim |
-| `mistral-medium-2604` | off, high | `none`, `high` |
-| `codestral-2508`, `ministral-*`, `voxtral-*` | none | no `reasoning_effort` |
+| `mistral-small-2603` | off, high | `none`, `high` |
+| `ministral-*`, `voxtral-*` | none | no `reasoning_effort` |
 
 An id models.dev does not know keeps "levels unknown": no level control, no
 `reasoning_effort` on the wire.
@@ -370,8 +371,8 @@ restart DeepSeek Harness to pick the file up.
 - **Tool-call ids are hashed, never truncated.** Harness ids share a long prefix
   (`chatcmpltool…`), so the first nine alphanumerics were `chatcmplt` for every call and
   the log refused to load.
-- **Alias ids still resolve.** `mistral-medium-latest` is not a row of its own; a session
-  that selected it resolves to `mistral-medium-2604` with that entry's limits.
+- **Alias ids still resolve.** `mistral-small-latest` is not a row of its own. A session
+  that selected it resolves to `mistral-small-2603` with that entry's limits.
 
 ## License
 

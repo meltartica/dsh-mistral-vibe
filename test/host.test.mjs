@@ -16,6 +16,7 @@ import {
   Config,
   IMAGE_REQUEST_BUDGET,
   MODEL_CATALOGUE,
+  RETIRED_MODEL_IDS,
   MistralVibeAdapter,
   OIDC_SESSION_REF,
   affinityHeader,
@@ -357,10 +358,10 @@ await test("resolveModel exposes Vibe thinking ladder", async () => {
     ["low", "medium", "high"],
   );
   assert.equal(info.reasoning.defaultEffort, "low");
-  const medium = await adapter.resolveModel("mistral-vibe", "mistral-medium-latest");
-  assert.deepEqual(medium.reasoning.efforts.map((effort) => effort.id), ["off", "high"]);
-  assert.equal(medium.reasoning.defaultEffort, "off");
-  const plain = await adapter.resolveModel("mistral-vibe", "mistral-large-latest");
+  const small = await adapter.resolveModel("mistral-vibe", "mistral-small-latest");
+  assert.deepEqual(small.reasoning.efforts.map((effort) => effort.id), ["off", "high"]);
+  assert.equal(small.reasoning.defaultEffort, "off");
+  const plain = await adapter.resolveModel("mistral-vibe", "ministral-3b-2512");
   assert.equal(plain.reasoning, undefined);
 });
 
@@ -368,12 +369,14 @@ await test("listModels returns the curated catalogue", async () => {
   const models = await adapter.listModels("mistral-vibe");
   assert.ok(models.length >= 12);
   assert.ok(models.every((model) => model.provider === "mistral-vibe"));
+  assert.equal(models[0].id, "mistral-5-flash");
   assert.deepEqual(models[0].inputModalities, ["text"]);
   assert.ok(models.some((model) => model.id === "mistral-large-4" && model.name === "Mistral Large 4"));
-  // One row per model: an alias id must not appear beside the entry it aliases.
+  // Retired aliases stay out of the picker, including explicit canonical aliases.
   const ids = models.map((model) => model.id);
   assert.equal(new Set(ids).size, ids.length, "no id is listed twice");
-  assert.equal(ids.some((id) => id.endsWith("-latest")), false, "aliases ship as one dated row");
+  assert.equal(ids.some((id) => id in RETIRED_MODEL_IDS), false, "retired aliases stay out of the picker");
+  assert.equal(ids.includes("mistral-large-latest"), false, "a canonical alias must not be a second row");
 });
 
 await test("stream maps thinking, text, tool calls, usage and finish", async () => {
@@ -457,16 +460,16 @@ await test("wire request carries reasoning_effort, tools and attribution", async
 });
 
 await test("off level is sent as reasoning_effort none", async () => {
-  const prepared = await adapter.prepareCall("mistral-vibe", "mistral-medium-latest");
-  for await (const _chunk of prepared.stream({ ...conversation, model: "mistral-medium-latest", reasoningEffort: "off" })) {
+  const prepared = await adapter.prepareCall("mistral-vibe", "mistral-small-latest");
+  for await (const _chunk of prepared.stream({ ...conversation, model: "mistral-small-latest", reasoningEffort: "off" })) {
     // drain
   }
   assert.equal(captured.requests.at(-1).body.reasoning_effort, "none");
 });
 
 await test("non-reasoning model never receives reasoning_effort", async () => {
-  const prepared = await adapter.prepareCall("mistral-vibe", "devstral-2512");
-  for await (const _chunk of prepared.stream({ ...conversation, model: "mistral-large-latest", reasoningEffort: undefined })) {
+  const prepared = await adapter.prepareCall("mistral-vibe", "ministral-3b-2512");
+  for await (const _chunk of prepared.stream({ ...conversation, model: "ministral-3b-2512", reasoningEffort: undefined })) {
     // drain
   }
   assert.equal(captured.requests.at(-1).body.reasoning_effort, undefined);
@@ -928,9 +931,26 @@ await test("the generated catalogue matches models.dev for the ids it ships", as
   // Guards the other half of the "outdated list" bug: a model Mistral serves has
   // to be in the catalogue with its real limits, vision flag and effort ladder.
   const byId = new Map(MODEL_CATALOGUE.map((entry) => [entry.id, entry]));
-  for (const id of ["deepseek-v4-1-flash-1017", "mistral-large-4", "mistral-medium-2604", "zai-glm-5-3"]) {
+  for (const id of [
+    "mistral-5-flash",
+    "mistral-5-nano",
+    "zai-glm-5-4",
+    "deepseek-v4-1-flash-1017",
+    "mistral-large-4",
+    "zai-glm-5-3",
+  ]) {
     assert.ok(byId.has(id), `catalogue is missing ${id}`);
   }
+  for (const id of ["mistral-5-flash", "mistral-5-nano"]) {
+    const entry = byId.get(id);
+    assert.equal(entry.contextWindow, 1048576);
+    assert.equal(entry.maxTokens, 256000);
+    assert.equal(entry.image, true);
+    assert.equal(entry.beta, true);
+    assert.deepEqual(entry.levels, ["low", "high", "max"]);
+    assert.deepEqual(entry.wire, { low: "low", high: "high", max: "max" });
+  }
+  assert.equal(byId.get("zai-glm-5-4").contextWindow, 1048576);
   assert.deepEqual(byId.get("mistral-large-4").levels, ["low", "medium", "high"]);
   assert.equal(byId.get("mistral-large-4").image, true);
   assert.deepEqual(byId.get("deepseek-v4-1-flash-1017").levels, ["off", "low", "high", "max"]);
@@ -938,25 +958,33 @@ await test("the generated catalogue matches models.dev for the ids it ships", as
   assert.equal(byId.get("deepseek-v4-1-flash-1017").contextWindow, 1048576);
   // Deprecated ids must not linger: they are the reason the list looked stale.
   assert.equal(byId.has("devstral-2512"), false, "a deprecated id must be dropped");
+  assert.equal(byId.has("mistral-medium-2604"), false, "a newly deprecated id must be dropped");
+  assert.equal(byId.has("codestral-2508"), false, "a newly deprecated id must be dropped");
   assert.equal(byId.has("mistral-embed"), false, "an embedding endpoint is not a chat model");
   // An alias id is not its own row: it redirects to the dated model it names.
   assert.equal(byId.has("mistral-medium-latest"), false, "an alias must not get its own row");
+  assert.equal(byId.has("mistral-large-latest"), false, "a canonical alias must not get its own row");
+  assert.equal(RETIRED_MODEL_IDS["mistral-large-latest"], "mistral-large-4");
 });
 
 await test("a stored alias id borrows the dated model's metadata and echoes its own id", async () => {
-  // models.dev lists mistral-medium-latest beside mistral-medium-2604 and the
+  // models.dev lists mistral-small-latest beside mistral-small-2603 and the
   // catalogue ships one row (the dated one). A session that already selected the
   // alias must keep working: it resolves to the dated entry's limits, but the id
   // stays the one that was asked for, because the registry rejects an adapter
   // that echoes a different id (INVALID_MODEL_INFO).
-  const prepared = await adapter.prepareCall("mistral-vibe", "mistral-medium-latest");
-  assert.equal(prepared.model.id, "mistral-medium-latest", "the requested id is echoed");
-  assert.equal(prepared.model.name, "Mistral Medium 3.5");
+  const prepared = await adapter.prepareCall("mistral-vibe", "mistral-small-latest");
+  assert.equal(prepared.model.id, "mistral-small-latest", "the requested id is echoed");
+  assert.equal(prepared.model.name, "Mistral Small 4");
   assert.equal(prepared.model.context.contextWindow, 262144);
-  const resolved = await adapter.resolveModel("mistral-vibe", "codestral-latest");
-  assert.equal(resolved.id, "codestral-latest");
-  assert.equal(resolved.name, "Codestral 25.08", "metadata comes from the dated entry");
-  assert.equal(resolved.reasoning, undefined, "codestral is not a reasoning model");
+  assert.deepEqual(prepared.model.reasoning.efforts.map((effort) => effort.id), ["off", "high"]);
+  const resolved = await adapter.resolveModel("mistral-vibe", "ministral-3b-latest");
+  assert.equal(resolved.id, "ministral-3b-latest");
+  assert.equal(resolved.name, "Ministral 3 3B", "metadata comes from the dated entry");
+  assert.equal(resolved.reasoning, undefined, "ministral-3b is not a reasoning model");
+  const large = await adapter.resolveModel("mistral-vibe", "mistral-large-latest");
+  assert.equal(large.id, "mistral-large-latest", "a canonical alias keeps the requested id");
+  assert.equal(large.name, "Mistral Large 4", "a canonical alias uses the canonical model metadata");
 });
 
 await test("a model Mistral added after this bundle is discovered, stays listed and resolves", async () => {
@@ -1957,19 +1985,19 @@ await test("the provider's vision answer survives a restart", async () => {
           id: "ministral-3b-2512",
           name: "Ministral 3 3B",
           contextWindow: 131072,
-          maxTokens: 262144,
+          maxTokens: 131072,
           inputModalities: ["text"],
           reasoning: false,
           visionFromApi: false,
           discovered: false,
         },
         {
-          id: "codestral-2508",
-          name: "Codestral 25.08",
-          contextWindow: 256000,
-          maxTokens: 8192,
+          id: "mistral-large-4",
+          name: "Mistral Large 4",
+          contextWindow: 1048576,
+          maxTokens: 262144,
           inputModalities: ["text", "image"],
-          reasoning: false,
+          reasoning: true,
           visionFromApi: true,
           discovered: false,
         },
@@ -1978,11 +2006,11 @@ await test("the provider's vision answer survives a restart", async () => {
   );
   const denied = await adapter.resolveModel("mistral-vibe", "ministral-3b-2512");
   assert.deepEqual(denied.inputModalities, ["text"], "the provider's `false` outranks the catalogue");
-  const granted = await adapter.resolveModel("mistral-vibe", "codestral-2508");
+  const granted = await adapter.resolveModel("mistral-vibe", "mistral-large-4");
   assert.deepEqual(granted.inputModalities, ["text", "image"], "the provider's `true` does too");
   const picker = await adapter.listModels("mistral-vibe");
   assert.deepEqual(picker.find((entry) => entry.id === "ministral-3b-2512").inputModalities, ["text"]);
-  assert.deepEqual(picker.find((entry) => entry.id === "codestral-2508").inputModalities, ["text", "image"]);
+  assert.deepEqual(picker.find((entry) => entry.id === "mistral-large-4").inputModalities, ["text", "image"]);
 });
 
 await test("the monthly allowance response maps both buckets", async () => {
@@ -2248,19 +2276,26 @@ await test("a spent Vibe allowance finishes the turn on the Studio key", async (
   );
 });
 
-await test("an image is downscaled to the configured edge and never upscaled", async () => {
+await test("image targets use the desktop contract and never upscale", async () => {
   // A multi-megabyte image payload is what makes an image-bearing step miss
   // Mistral's prefix cache, so the budget is a setting rather than a constant.
-  assert.deepEqual(imageRequestTargetFor(undefined), { width: 1024, height: 1024, maxBytes: 768 * 1024 });
+  assert.deepEqual(imageRequestTargetFor(undefined), {
+    width: 1024,
+    height: 1024,
+    maxImageBytes: 768 * 1024,
+    imageTargetBytes: 768 * 1024,
+  });
   assert.deepEqual(imageRequestTargetFor({ imageMaxEdge: 8000, imageMaxBytesKb: 99999 }), {
     width: 4096,
     height: 4096,
-    maxBytes: 8192 * 1024,
+    maxImageBytes: 8192 * 1024,
+    imageTargetBytes: 8192 * 1024,
   });
   // Below the floor a value falls back to the default, never to a 100px image.
   const floored = imageRequestTargetFor({ imageMaxEdge: 100, imageMaxBytesKb: 10 });
   assert.equal(floored.width, 1024);
-  assert.equal(floored.maxBytes, 768 * 1024);
+  assert.equal(floored.maxImageBytes, 768 * 1024);
+  assert.equal(floored.imageTargetBytes, 768 * 1024);
   assert.equal(imageRequestTargetFor({ imageMaxEdge: 768, imageMaxBytesKb: 512 }).width, 768);
 
   const remote = () => ({ apiKey: "k", baseURL: "https://api.mistral.ai/v1" });
@@ -2268,17 +2303,24 @@ await test("an image is downscaled to the configured edge and never upscaled", a
   assert.deepEqual(small.imageRequestTarget("mistral-vibe", "m", { width: 300, height: 200, bytes: 4000 }), {
     width: 300,
     height: 200,
-    maxBytes: 4000,
+    maxImageBytes: 4000,
+    imageTargetBytes: 4000,
   }, "a source already inside the budget is left alone");
 
   const big = new MistralVibeAdapter(() => ({ ...remote(), imageMaxEdge: 512 }));
   assert.deepEqual(big.imageRequestTarget("mistral-vibe", "m", { width: 3000, height: 2000, bytes: 9000000 }), {
     width: 512,
     height: 512,
-    maxBytes: 768 * 1024,
+    maxImageBytes: 768 * 1024,
+    imageTargetBytes: 768 * 1024,
   });
   // A source with no geometry still gets a budget instead of NaN.
-  assert.deepEqual(small.imageRequestTarget("mistral-vibe", "m", {}), { width: 1024, height: 1024, maxBytes: 768 * 1024 });
+  assert.deepEqual(small.imageRequestTarget("mistral-vibe", "m", {}), {
+    width: 1024,
+    height: 1024,
+    maxImageBytes: 768 * 1024,
+    imageTargetBytes: 768 * 1024,
+  });
 });
 
 await test("x-affinity pins one Session to one instance, on Mistral's hosts only", async () => {
