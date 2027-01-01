@@ -38,6 +38,9 @@ const provider = payload.mistral;
 if (provider === undefined || provider.models === undefined) {
   throw new Error("models.dev payload has no `mistral` provider");
 }
+const canonicalIds = new Map(
+  Object.values(provider.models).map((model) => [model.id, model.canonical_model_id]),
+);
 
 /**
  * models.dev marks a non-chat record with its own `type` (`embedding`,
@@ -100,6 +103,12 @@ const ids = rows.map((row) => row.id);
 const retired = new Map();
 for (const id of ids) {
   if (!id.endsWith("-latest")) continue;
+  const canonical = canonicalIds.get(id);
+  const target = typeof canonical === "string" ? canonical.split("/").at(-1) : undefined;
+  if (target !== undefined && target !== id && ids.includes(target)) {
+    retired.set(id, target);
+    continue;
+  }
   const base = id.slice(0, -"-latest".length);
   const dated = ids.find((other) => other !== id && other.startsWith(`${base}-`) && /-\d{4}$/.test(other));
   if (dated !== undefined) retired.set(id, dated);
